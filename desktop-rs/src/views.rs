@@ -150,7 +150,11 @@ impl App {
                         &p,
                     );
                     if repo_response.clicked() {
-                        self.show_repo_menu = !self.show_repo_menu;
+                        let opening = !self.show_repo_menu;
+                        self.show_repo_menu = opening;
+                        if opening {
+                            self.repo_filter.clear();
+                        }
                         self.show_branch_menu = false;
                         self.show_account_menu = false;
                     }
@@ -169,6 +173,109 @@ impl App {
                         self.show_account_menu = false;
                     }
 
+                    if let Some(label) = &busy {
+                        let time = ui.input(|input| input.time);
+                        let (rect, _) =
+                            ui.allocate_exact_size(Vec2::new(190.0, 34.0), Sense::hover());
+                        let painter = ui.painter();
+                        widgets::paint_spinner(
+                            painter,
+                            Pos2::new(rect.left() + 12.0, rect.center().y),
+                            7.0,
+                            p.top_bar_text,
+                            time,
+                        );
+                        let busy_font = FontId::proportional(12.0);
+                        let busy_label = widgets::truncate_to_width(
+                            ui,
+                            label,
+                            (rect.width() - 34.0).max(20.0),
+                            &busy_font,
+                        );
+                        painter.with_clip_rect(rect).text(
+                            Pos2::new(rect.left() + 28.0, rect.center().y),
+                            Align2::LEFT_CENTER,
+                            busy_label,
+                            busy_font,
+                            p.top_bar_muted,
+                        );
+                    } else {
+                        match sync_action(has_remote, has_upstream, detached, ahead, behind) {
+                            SyncAction::PublishRepository => {
+                                if widgets::top_action_button(
+                                    ui,
+                                    166.0,
+                                    34.0,
+                                    "Publish repository",
+                                    true,
+                                    true,
+                                    &p,
+                                )
+                                .clicked()
+                                {
+                                    self.pending.push(Action::OpenDialog(DialogKind::Publish));
+                                }
+                            }
+                            SyncAction::PublishBranch => {
+                                if widgets::top_action_button(
+                                    ui,
+                                    140.0,
+                                    34.0,
+                                    "Publish branch",
+                                    true,
+                                    true,
+                                    &p,
+                                )
+                                .clicked()
+                                {
+                                    self.pending.push(Action::Push);
+                                }
+                            }
+                            SyncAction::Push => {
+                                let label = if ahead > 1 {
+                                    format!("Push origin ({ahead})")
+                                } else {
+                                    "Push origin".to_string()
+                                };
+                                if widgets::top_action_button(
+                                    ui, 130.0, 34.0, &label, true, true, &p,
+                                )
+                                .clicked()
+                                {
+                                    self.pending.push(Action::Push);
+                                }
+                            }
+                            SyncAction::Pull => {
+                                let label = if behind > 1 {
+                                    format!("Pull origin ({behind})")
+                                } else {
+                                    "Pull origin".to_string()
+                                };
+                                if widgets::top_action_button(
+                                    ui, 130.0, 34.0, &label, true, true, &p,
+                                )
+                                .clicked()
+                                {
+                                    self.pending.push(Action::Pull);
+                                }
+                            }
+                            SyncAction::Fetch => {
+                                if widgets::top_action_button(
+                                    ui,
+                                    118.0,
+                                    34.0,
+                                    "Fetch origin",
+                                    false,
+                                    true,
+                                    &p,
+                                )
+                                .clicked()
+                                {
+                                    self.pending.push(Action::Fetch);
+                                }
+                            }
+                        }
+                    }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
                         let (rect, response) =
@@ -186,110 +293,6 @@ impl App {
                             self.show_account_menu = !self.show_account_menu;
                             self.show_repo_menu = false;
                             self.show_branch_menu = false;
-                        }
-
-                        if let Some(label) = &busy {
-                            let time = ui.input(|input| input.time);
-                            let (rect, _) =
-                                ui.allocate_exact_size(Vec2::new(190.0, 34.0), Sense::hover());
-                            let painter = ui.painter();
-                            widgets::paint_spinner(
-                                painter,
-                                Pos2::new(rect.left() + 12.0, rect.center().y),
-                                7.0,
-                                p.top_bar_text,
-                                time,
-                            );
-                            let busy_font = FontId::proportional(12.0);
-                            let busy_label = widgets::truncate_to_width(
-                                ui,
-                                label,
-                                (rect.width() - 34.0).max(20.0),
-                                &busy_font,
-                            );
-                            painter.with_clip_rect(rect).text(
-                                Pos2::new(rect.left() + 28.0, rect.center().y),
-                                Align2::LEFT_CENTER,
-                                busy_label,
-                                busy_font,
-                                p.top_bar_muted,
-                            );
-                        } else {
-                            match sync_action(has_remote, has_upstream, detached, ahead, behind) {
-                                SyncAction::PublishRepository => {
-                                    if widgets::top_action_button(
-                                        ui,
-                                        166.0,
-                                        34.0,
-                                        "Publish repository",
-                                        true,
-                                        true,
-                                        &p,
-                                    )
-                                    .clicked()
-                                    {
-                                        self.pending.push(Action::OpenDialog(DialogKind::Publish));
-                                    }
-                                }
-                                SyncAction::PublishBranch => {
-                                    if widgets::top_action_button(
-                                        ui,
-                                        140.0,
-                                        34.0,
-                                        "Publish branch",
-                                        true,
-                                        true,
-                                        &p,
-                                    )
-                                    .clicked()
-                                    {
-                                        self.pending.push(Action::Push);
-                                    }
-                                }
-                                SyncAction::Push => {
-                                    let label = if ahead > 1 {
-                                        format!("Push origin ({ahead})")
-                                    } else {
-                                        "Push origin".to_string()
-                                    };
-                                    if widgets::top_action_button(
-                                        ui, 130.0, 34.0, &label, true, true, &p,
-                                    )
-                                    .clicked()
-                                    {
-                                        self.pending.push(Action::Push);
-                                    }
-                                }
-                                SyncAction::Pull => {
-                                    let label = if behind > 1 {
-                                        format!("Pull origin ({behind})")
-                                    } else {
-                                        "Pull origin".to_string()
-                                    };
-                                    if widgets::top_action_button(
-                                        ui, 130.0, 34.0, &label, true, true, &p,
-                                    )
-                                    .clicked()
-                                    {
-                                        self.pending.push(Action::Pull);
-                                    }
-                                }
-                                SyncAction::Fetch => {
-                                    if widgets::top_action_button(
-                                        ui,
-                                        118.0,
-                                        34.0,
-                                        "Fetch origin",
-                                        false,
-                                        true,
-                                        &p,
-                                    )
-                                    .clicked()
-                                    {
-                                        self.pending.push(Action::Fetch);
-                                    }
-                                }
-                            }
                         }
                     });
                 });
@@ -1058,13 +1061,35 @@ impl App {
                         if !recents.is_empty() {
                             ui.add_space(18.0);
                             widgets::section_label(ui, "RECENT REPOSITORIES", &p);
-                            ui.add_space(2.0);
-                            for path in recents.iter().take(5) {
+                            widgets::input_frame(&p).show(ui, |ui| {
+                                ui.set_width(button_width - 18.0);
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut self.repo_filter)
+                                        .frame(false)
+                                        .hint_text("Search repositories")
+                                        .desired_width(f32::INFINITY),
+                                );
+                            });
+                            ui.add_space(4.0);
+                            let filter = self.repo_filter.trim().to_lowercase();
+                            let mut shown = 0usize;
+                            for path in recents.iter().take(if filter.is_empty() {
+                                5
+                            } else {
+                                recents.len()
+                            }) {
                                 let path_buf = PathBuf::from(path);
                                 let title = path_buf
                                     .file_name()
                                     .map(|value| value.to_string_lossy().into_owned())
                                     .unwrap_or_else(|| path.clone());
+                                if !filter.is_empty()
+                                    && !title.to_lowercase().contains(&filter)
+                                    && !path.to_lowercase().contains(&filter)
+                                {
+                                    continue;
+                                }
+                                shown += 1;
                                 if widgets::menu_row(
                                     ui,
                                     button_width,
@@ -1079,6 +1104,13 @@ impl App {
                                 {
                                     self.pending.push(Action::OpenRepo(path_buf));
                                 }
+                            }
+                            if shown == 0 {
+                                ui.label(
+                                    RichText::new("No repositories match your search.")
+                                        .size(12.0)
+                                        .color(p.text_muted),
+                                );
                             }
                         }
                     });
@@ -1789,6 +1821,15 @@ impl App {
                 popover_frame(&p).show(ui, |ui| {
                     ui.set_width(314.0);
                     widgets::section_label(ui, "RECENT REPOSITORIES", &p);
+                    widgets::input_frame(&p).show(ui, |ui| {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.repo_filter)
+                                .frame(false)
+                                .hint_text("Search repositories")
+                                .desired_width(f32::INFINITY),
+                        );
+                    });
+                    ui.add_space(4.0);
                     if recents.is_empty() {
                         ui.label(
                             RichText::new("No recent repositories.")
@@ -1796,9 +1837,11 @@ impl App {
                                 .color(p.text_muted),
                         );
                     } else {
+                        let filter = self.repo_filter.trim().to_lowercase();
+                        let mut shown = 0usize;
                         ScrollArea::vertical()
                             .id_salt("recent_repos_menu")
-                            .max_height(280.0)
+                            .max_height(260.0)
                             .auto_shrink([false, false])
                             .show(ui, |ui| {
                                 ui.spacing_mut().item_spacing.y = 2.0;
@@ -1808,6 +1851,13 @@ impl App {
                                         .file_name()
                                         .map(|value| value.to_string_lossy().into_owned())
                                         .unwrap_or_else(|| path.clone());
+                                    if !filter.is_empty()
+                                        && !title.to_lowercase().contains(&filter)
+                                        && !path.to_lowercase().contains(&filter)
+                                    {
+                                        continue;
+                                    }
+                                    shown += 1;
                                     let selected = current_root
                                         .as_ref()
                                         .map(|root| root == &path_buf)
@@ -1827,6 +1877,13 @@ impl App {
                                         self.show_repo_menu = false;
                                         self.pending.push(Action::OpenRepo(path_buf));
                                     }
+                                }
+                                if shown == 0 {
+                                    ui.label(
+                                        RichText::new("No repositories match your search.")
+                                            .size(12.0)
+                                            .color(p.text_muted),
+                                    );
                                 }
                             });
                     }

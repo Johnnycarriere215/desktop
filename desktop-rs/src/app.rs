@@ -127,6 +127,7 @@ pub struct App {
     pub show_branch_menu: bool,
     pub show_account_menu: bool,
     pub branch_filter: String,
+    pub repo_filter: String,
     pub new_branch_name: String,
 
     pub active_dialog: Option<DialogKind>,
@@ -205,6 +206,7 @@ impl App {
             show_branch_menu: false,
             show_account_menu: false,
             branch_filter: String::new(),
+            repo_filter: String::new(),
             new_branch_name: String::new(),
             active_dialog: None,
             dialog_error: None,
