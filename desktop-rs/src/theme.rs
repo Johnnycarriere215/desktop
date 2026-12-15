@@ -90,6 +90,7 @@ pub struct Palette {
     pub top_bar_muted: Color32,
     pub top_button_bg: Color32,
     pub top_button_hover: Color32,
+    pub top_button_border: Color32,
     pub bg: Color32,
     pub panel: Color32,
     pub panel_alt: Color32,
@@ -135,6 +136,7 @@ impl Palette {
             top_bar_muted: Color32::from_rgb(92, 102, 122),
             top_button_bg: Color32::from_rgb(247, 248, 251),
             top_button_hover: Color32::from_rgb(238, 241, 246),
+            top_button_border: Color32::from_rgb(220, 225, 234),
             bg: Color32::from_rgb(238, 241, 246),
             panel: Color32::from_rgb(255, 255, 255),
             panel_alt: Color32::from_rgb(247, 248, 251),
@@ -180,6 +182,7 @@ impl Palette {
             top_bar_muted: Color32::from_rgb(138, 147, 166),
             top_button_bg: Color32::from_rgb(23, 28, 37),
             top_button_hover: Color32::from_rgb(29, 35, 46),
+            top_button_border: Color32::from_rgb(42, 49, 64),
             bg: Color32::from_rgb(14, 17, 22),
             panel: Color32::from_rgb(18, 22, 29),
             panel_alt: Color32::from_rgb(23, 28, 37),
@@ -251,7 +254,7 @@ pub fn apply_style(ctx: &egui::Context, palette: &Palette) {
 
     visuals.widgets.inactive.bg_fill = palette.button_bg;
     visuals.widgets.inactive.weak_bg_fill = palette.button_bg;
-    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, palette.input_border);
+    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, palette.border);
     visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, palette.text);
     visuals.widgets.inactive.corner_radius = CornerRadius::same(6);
     visuals.widgets.inactive.expansion = 0.0;

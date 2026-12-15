@@ -613,7 +613,7 @@ pub fn top_action_button(
         painter.rect_stroke(
             rect,
             CornerRadius::same(6),
-            Stroke::new(1.0_f32, p.input_border),
+            Stroke::new(1.0_f32, p.top_button_border),
             StrokeKind::Inside,
         );
     }
@@ -666,7 +666,7 @@ pub fn action_button(
         painter.rect_stroke(
             rect,
             CornerRadius::same(6),
-            Stroke::new(1.0_f32, p.input_border),
+            Stroke::new(1.0_f32, p.border_strong),
             StrokeKind::Inside,
         );
     }
@@ -721,7 +721,7 @@ pub fn welcome_button(
             if primary {
                 Color32::TRANSPARENT
             } else {
-                p.input_border
+                p.border_strong
             },
         ),
         StrokeKind::Inside,
