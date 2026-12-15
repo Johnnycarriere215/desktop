@@ -94,6 +94,61 @@ pub enum JobDone {
     Push(Result<(), String>),
     Clone(Result<PathBuf, String>),
     Publish(Result<String, String>),
+    OpenRepo(Result<SnapshotPayload, String>),
+    Refresh(Result<SnapshotPayload, String>),
+    Stage(Result<SnapshotPayload, String>),
+    Commit(Result<(String, SnapshotPayload), String>),
+    Branch(Result<(SnapshotPayload, String), String>),
+    BranchCreated(Result<(SnapshotPayload, String), String>),
+    NewRepo(Result<(SnapshotPayload, String), String>),
+    FileDiff {
+        path: String,
+        view: DiffView,
+    },
+    CommitDetails {
+        oid: String,
+        result: Result<(CommitDetails, Option<String>, DiffView), String>,
+    },
+    HistoryDiff {
+        oid: String,
+        path: String,
+        view: DiffView,
+    },
+    FolderPicked(FolderPickKind, Option<PathBuf>),
+}
+
+pub enum FolderPickKind {
+    AddExisting,
+    CloneParent,
+    NewRepoParent,
+}
+
+pub struct SnapshotPayload {
+    pub snapshot: RepoSnapshot,
+    pub selected_file: Option<String>,
+    pub diff: DiffView,
+}
+
+fn build_snapshot_payload(
+    root: &Path,
+    preferred_file: Option<String>,
+) -> Result<SnapshotPayload, String> {
+    let snapshot = git_ops::snapshot(root)?;
+    let selected_file = preferred_file
+        .filter(|path| snapshot.changes.iter().any(|change| &change.path == path))
+        .or_else(|| snapshot.changes.first().map(|change| change.path.clone()));
+    let diff = match selected_file
+        .as_deref()
+        .and_then(|path| snapshot.changes.iter().find(|change| change.path == path))
+    {
+        Some(change) => git_ops::file_diff(&snapshot.root, change, snapshot.has_commits),
+        None => DiffView::default(),
+    };
+    Ok(SnapshotPayload {
+        snapshot,
+        selected_file,
+        diff,
+    })
 }
 
 #[derive(Clone)]
@@ -237,11 +292,11 @@ impl App {
         };
 
         if let Some(path) = initial_repo {
-            app.open_repo_now(&path, &cc.egui_ctx);
+            app.start_open_repo(path, &cc.egui_ctx);
         } else if let Some(path) = app.config.recent_repos.first().cloned() {
             let path = PathBuf::from(path);
-            if path.is_dir() && git_ops::snapshot(&path).is_ok() {
-                app.open_repo_now(&path, &cc.egui_ctx);
+            if path.is_dir() {
+                app.start_open_repo(path, &cc.egui_ctx);
             }
         }
         app
@@ -297,7 +352,7 @@ impl App {
         }
     }
 
-    pub fn load_selected_file_diff(&mut self) {
+    pub fn load_selected_file_diff(&mut self, ctx: &egui::Context) {
         let path = match &self.selected_file {
             Some(path) => path.clone(),
             None => {
@@ -305,46 +360,55 @@ impl App {
                 return;
             }
         };
-        let Some(repo) = &self.repo else {
+        let Some((root, change, has_commits)) = self.repo.as_ref().and_then(|repo| {
+            repo.changes
+                .iter()
+                .find(|change| change.path == path)
+                .map(|change| (repo.root.clone(), change.clone(), repo.has_commits))
+        }) else {
             self.diff = DiffView::default();
             return;
         };
-        let Some(change) = repo.changes.iter().find(|change| change.path == path) else {
-            self.diff = DiffView::default();
-            return;
-        };
-        let view = git_ops::file_diff(&repo.root, change, repo.has_commits);
-        self.diff = view;
+        self.diff = DiffView::default();
+        let tx = self.tx.clone();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let view = git_ops::file_diff(&root, &change, has_commits);
+            let _ = tx.send(JobDone::FileDiff { path, view });
+            ctx.request_repaint();
+        });
     }
 
-    fn load_commit_details(&mut self, oid: &str, keep_file: bool) {
+    fn load_commit_details(&mut self, oid: &str, keep_file: bool, ctx: &egui::Context) {
         let Some(root) = self.repo.as_ref().map(|repo| repo.root.clone()) else {
             return;
         };
-        match git_ops::commit_details(&root, oid) {
-            Ok(details) => {
-                let previous_file = if keep_file {
-                    self.history_selected_file.clone()
-                } else {
-                    None
-                };
+        let oid = oid.to_string();
+        let previous_file = if keep_file {
+            self.history_selected_file.clone()
+        } else {
+            None
+        };
+        let tx = self.tx.clone();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let result = (|| -> Result<(CommitDetails, Option<String>, DiffView), String> {
+                let details = git_ops::commit_details(&root, &oid)?;
                 let selected_file = previous_file
                     .filter(|path| details.files.iter().any(|file| &file.path == path))
                     .or_else(|| details.files.first().map(|file| file.path.clone()));
                 let diff = match &selected_file {
-                    Some(path) => git_ops::commit_file_diff(&root, oid, path),
+                    Some(path) => git_ops::commit_file_diff(&root, &oid, path),
                     None => DiffView::default(),
                 };
-                self.history_selected = Some(oid.to_string());
-                self.history_selected_file = selected_file;
-                self.history_diff = diff;
-                self.commit_details = Some(details);
-            }
-            Err(error) => self.set_error(format!("Could not load commit: {error}")),
-        }
+                Ok((details, selected_file, diff))
+            })();
+            let _ = tx.send(JobDone::CommitDetails { oid, result });
+            ctx.request_repaint();
+        });
     }
 
-    fn ensure_history_selection(&mut self) {
+    fn ensure_history_selection(&mut self, ctx: &egui::Context) {
         let Some(history) = self.repo.as_ref().map(|repo| repo.history.clone()) else {
             return;
         };
@@ -364,79 +428,91 @@ impl App {
                 .map(|details| details.oid == oid)
                 .unwrap_or(false);
             if !already_loaded {
-                self.load_commit_details(&oid, true);
+                self.history_selected = Some(oid.clone());
+                self.load_commit_details(&oid, true, ctx);
             } else {
                 self.history_selected = Some(oid);
             }
         }
     }
 
-    pub fn refresh_repo(&mut self, selected_override: Option<String>) {
+    fn start_open_repo(&mut self, path: PathBuf, ctx: &egui::Context) {
+        if self.busy.is_some() {
+            return;
+        }
+        self.busy = Some("Opening repository...".to_string());
+        let tx = self.tx.clone();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let result = build_snapshot_payload(&path, None);
+            let _ = tx.send(JobDone::OpenRepo(result));
+            ctx.request_repaint();
+        });
+    }
+
+    fn start_refresh(&mut self, preferred_file: Option<String>, ctx: &egui::Context) {
+        if self.busy.is_some() {
+            return;
+        }
         let Some(root) = self.repo.as_ref().map(|repo| repo.root.clone()) else {
             return;
         };
-        match git_ops::snapshot(&root) {
-            Ok(snapshot) => {
-                let previous_file = selected_override.or_else(|| self.selected_file.clone());
-                self.repo = Some(snapshot);
-                let valid_file = previous_file.filter(|path| {
-                    self.repo
-                        .as_ref()
-                        .map(|repo| repo.changes.iter().any(|change| &change.path == path))
-                        .unwrap_or(false)
-                });
-                self.selected_file = valid_file.or_else(|| {
-                    self.repo
-                        .as_ref()
-                        .and_then(|repo| repo.changes.first().map(|change| change.path.clone()))
-                });
-                self.load_selected_file_diff();
-                if self.tab == Tab::History {
-                    self.ensure_history_selection();
-                }
-            }
-            Err(error) => self.set_error(format!("Could not refresh repository: {error}")),
+        self.busy = Some("Refreshing repository...".to_string());
+        let tx = self.tx.clone();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let result = build_snapshot_payload(&root, preferred_file);
+            let _ = tx.send(JobDone::Refresh(result));
+            ctx.request_repaint();
+        });
+    }
+
+    fn apply_snapshot_payload(&mut self, payload: SnapshotPayload, ctx: &egui::Context) {
+        self.repo = Some(payload.snapshot);
+        self.selected_file = payload.selected_file;
+        self.diff = payload.diff;
+        if self.tab == Tab::History {
+            self.ensure_history_selection(ctx);
         }
     }
 
-    pub fn open_repo_now(&mut self, path: &Path, ctx: &egui::Context) {
-        match git_ops::snapshot(path) {
-            Ok(snapshot) => {
-                let name = snapshot.name.clone();
-                let root_string = snapshot.root.to_string_lossy().into_owned();
-                self.repo = Some(snapshot);
-                self.tab = Tab::Changes;
-                self.selected_file = self
-                    .repo
-                    .as_ref()
-                    .and_then(|repo| repo.changes.first().map(|change| change.path.clone()));
-                self.load_selected_file_diff();
-                self.clear_commit_form();
-                self.file_filter.clear();
-                self.file_filter_open = false;
-                self.reset_history_selection();
-                self.show_repo_menu = false;
-                self.show_branch_menu = false;
-                self.show_account_menu = false;
-                self.active_dialog = None;
-                self.dialog_error = None;
-                self.banner = None;
-                self.config.add_recent(&root_string);
-                let _ = self.config.save();
-                ctx.send_viewport_cmd(egui::ViewportCommand::Title(format!(
-                    "{name} — GitHub Desktop"
-                )));
-                self.set_toast(format!("Opened {name}"));
-            }
-            Err(error) => self.set_error(format!("Could not open repository: {error}")),
-        }
+    fn apply_opened_repo(&mut self, payload: SnapshotPayload, ctx: &egui::Context) {
+        let name = payload.snapshot.name.clone();
+        let root_string = payload.snapshot.root.to_string_lossy().into_owned();
+        self.repo = Some(payload.snapshot);
+        self.tab = Tab::Changes;
+        self.selected_file = payload.selected_file;
+        self.diff = payload.diff;
+        self.clear_commit_form();
+        self.file_filter.clear();
+        self.file_filter_open = false;
+        self.reset_history_selection();
+        self.show_repo_menu = false;
+        self.show_branch_menu = false;
+        self.show_account_menu = false;
+        self.active_dialog = None;
+        self.dialog_error = None;
+        self.banner = None;
+        self.config.add_recent(&root_string);
+        let _ = self.config.save();
+        ctx.send_viewport_cmd(egui::ViewportCommand::Title(format!(
+            "{name} — GitHub Desktop"
+        )));
+        self.set_toast(format!("Opened {name}"));
     }
 
     pub fn poll_jobs(&mut self, ctx: &egui::Context) {
         loop {
             match self.rx.try_recv() {
                 Ok(done) => {
-                    self.busy = None;
+                    if !matches!(
+                        &done,
+                        JobDone::FileDiff { .. }
+                            | JobDone::CommitDetails { .. }
+                            | JobDone::HistoryDiff { .. }
+                    ) {
+                        self.busy = None;
+                    }
                     self.handle_job_done(done, ctx);
                 }
                 Err(TryRecvError::Empty) | Err(TryRecvError::Disconnected) => break,
@@ -446,6 +522,88 @@ impl App {
 
     fn handle_job_done(&mut self, done: JobDone, ctx: &egui::Context) {
         match done {
+            JobDone::OpenRepo(Ok(payload)) => self.apply_opened_repo(payload, ctx),
+            JobDone::OpenRepo(Err(error)) => {
+                self.set_error(format!("Could not open repository: {error}"))
+            }
+            JobDone::Refresh(Ok(payload)) => self.apply_snapshot_payload(payload, ctx),
+            JobDone::Refresh(Err(error)) => {
+                self.set_error(format!("Could not refresh repository: {error}"))
+            }
+            JobDone::Stage(Ok(payload)) => self.apply_snapshot_payload(payload, ctx),
+            JobDone::Stage(Err(error)) => self.set_error(error),
+            JobDone::Commit(Ok((short, payload))) => {
+                self.clear_commit_form();
+                self.file_filter.clear();
+                self.file_filter_open = false;
+                self.reset_history_selection();
+                self.apply_snapshot_payload(payload, ctx);
+                self.set_toast(format!("Committed {short}"));
+            }
+            JobDone::Commit(Err(error)) => self.set_error(error),
+            JobDone::Branch(Ok((payload, message))) => {
+                self.clear_commit_form();
+                self.reset_history_selection();
+                self.apply_snapshot_payload(payload, ctx);
+                self.set_toast(message);
+            }
+            JobDone::Branch(Err(error)) => self.set_error(error),
+            JobDone::BranchCreated(Ok((payload, message))) => {
+                self.new_branch_name.clear();
+                self.branch_filter.clear();
+                self.clear_commit_form();
+                self.reset_history_selection();
+                self.apply_snapshot_payload(payload, ctx);
+                self.set_toast(message);
+            }
+            JobDone::BranchCreated(Err(error)) => self.set_error(error),
+            JobDone::NewRepo(Ok((payload, name))) => {
+                self.new_repo_name.clear();
+                self.apply_opened_repo(payload, ctx);
+                self.set_toast(format!("Created repository {name}"));
+            }
+            JobDone::NewRepo(Err(error)) => self.dialog_error = Some(error),
+            JobDone::FileDiff { path, view } => {
+                if self.selected_file.as_deref() == Some(path.as_str()) {
+                    self.diff = view;
+                }
+            }
+            JobDone::CommitDetails { oid, result } => {
+                if self.history_selected.as_deref() == Some(oid.as_str()) {
+                    match result {
+                        Ok((details, selected_file, diff)) => {
+                            self.history_selected_file = selected_file;
+                            self.history_diff = diff;
+                            self.commit_details = Some(details);
+                        }
+                        Err(error) => self.set_error(format!("Could not load commit: {error}")),
+                    }
+                }
+            }
+            JobDone::HistoryDiff { oid, path, view } => {
+                if self.history_selected.as_deref() == Some(oid.as_str())
+                    && self.history_selected_file.as_deref() == Some(path.as_str())
+                {
+                    self.history_diff = view;
+                }
+            }
+            JobDone::FolderPicked(kind, folder) => match kind {
+                FolderPickKind::AddExisting => {
+                    if let Some(folder) = folder {
+                        self.start_open_repo(folder, ctx);
+                    }
+                }
+                FolderPickKind::CloneParent => {
+                    if let Some(folder) = folder {
+                        self.clone_parent = folder.to_string_lossy().into_owned();
+                    }
+                }
+                FolderPickKind::NewRepoParent => {
+                    if let Some(folder) = folder {
+                        self.new_repo_parent = folder.to_string_lossy().into_owned();
+                    }
+                }
+            },
             JobDone::VerifyToken(Ok((token, user))) => {
                 self.config.token = Some(token);
                 self.config.user = Some(user.clone());
@@ -484,24 +642,27 @@ impl App {
                 }
             }
             JobDone::Fetch(Ok(())) => {
-                self.refresh_repo(None);
+                let preferred = self.selected_file.clone();
+                self.start_refresh(preferred, ctx);
                 self.set_toast("Fetched the latest changes");
             }
             JobDone::Fetch(Err(error)) => self.set_error(format!("Fetch failed: {error}")),
             JobDone::Pull(Ok(())) => {
-                self.refresh_repo(None);
+                let preferred = self.selected_file.clone();
+                self.start_refresh(preferred, ctx);
                 self.set_toast("Pulled the latest changes");
             }
             JobDone::Pull(Err(error)) => self.set_error(format!("Pull failed: {error}")),
             JobDone::Push(Ok(())) => {
-                self.refresh_repo(None);
+                let preferred = self.selected_file.clone();
+                self.start_refresh(preferred, ctx);
                 self.set_toast("Pushed the branch to the remote");
             }
             JobDone::Push(Err(error)) => self.set_error(format!("Push failed: {error}")),
             JobDone::Clone(Ok(path)) => {
                 self.active_dialog = None;
                 self.dialog_error = None;
-                self.open_repo_now(&path, ctx);
+                self.start_open_repo(path, ctx);
             }
             JobDone::Clone(Err(error)) => {
                 if self.active_dialog == Some(DialogKind::Clone) {
@@ -513,7 +674,8 @@ impl App {
             JobDone::Publish(Ok(full_name)) => {
                 self.active_dialog = None;
                 self.dialog_error = None;
-                self.refresh_repo(None);
+                let preferred = self.selected_file.clone();
+                self.start_refresh(preferred, ctx);
                 self.set_toast(format!("Published {full_name} to GitHub"));
             }
             JobDone::Publish(Err(error)) => {
@@ -768,8 +930,11 @@ impl App {
 
     fn handle_action(&mut self, action: Action, ctx: &egui::Context) {
         match action {
-            Action::OpenRepo(path) => self.open_repo_now(&path, ctx),
+            Action::OpenRepo(path) => self.start_open_repo(path, ctx),
             Action::ToggleStage(change) => {
+                if self.busy.is_some() {
+                    return;
+                }
                 let Some((root, has_commits)) = self
                     .repo
                     .as_ref()
@@ -777,17 +942,27 @@ impl App {
                 else {
                     return;
                 };
-                let result = if change.staged {
-                    git_ops::unstage_file(&root, &change, has_commits)
-                } else {
-                    git_ops::stage_file(&root, &change)
-                };
-                match result {
-                    Ok(()) => self.refresh_repo(Some(change.path.clone())),
-                    Err(error) => self.set_error(error),
-                }
+                let preferred = Some(change.path.clone());
+                self.busy = Some("Updating staged files...".to_string());
+                let tx = self.tx.clone();
+                let ctx = ctx.clone();
+                std::thread::spawn(move || {
+                    let result = (|| -> Result<SnapshotPayload, String> {
+                        if change.staged {
+                            git_ops::unstage_file(&root, &change, has_commits)?;
+                        } else {
+                            git_ops::stage_file(&root, &change)?;
+                        }
+                        build_snapshot_payload(&root, preferred)
+                    })();
+                    let _ = tx.send(JobDone::Stage(result));
+                    ctx.request_repaint();
+                });
             }
             Action::ToggleStageAll => {
+                if self.busy.is_some() {
+                    return;
+                }
                 let Some((root, has_commits, all_staged)) = self.repo.as_ref().map(|repo| {
                     (
                         repo.root.clone(),
@@ -797,53 +972,71 @@ impl App {
                 }) else {
                     return;
                 };
-                let result = if all_staged {
-                    git_ops::unstage_all(&root, has_commits)
-                } else {
-                    git_ops::stage_all(&root)
-                };
-                match result {
-                    Ok(()) => self.refresh_repo(None),
-                    Err(error) => self.set_error(error),
-                }
+                let preferred = self.selected_file.clone();
+                self.busy = Some("Updating staged files...".to_string());
+                let tx = self.tx.clone();
+                let ctx = ctx.clone();
+                std::thread::spawn(move || {
+                    let result = (|| -> Result<SnapshotPayload, String> {
+                        if all_staged {
+                            git_ops::unstage_all(&root, has_commits)?;
+                        } else {
+                            git_ops::stage_all(&root)?;
+                        }
+                        build_snapshot_payload(&root, preferred)
+                    })();
+                    let _ = tx.send(JobDone::Stage(result));
+                    ctx.request_repaint();
+                });
             }
             Action::SelectFile(path) => {
                 self.selected_file = Some(path);
-                self.load_selected_file_diff();
+                self.load_selected_file_diff(ctx);
             }
             Action::SelectTab(tab) => {
                 self.tab = tab;
                 match tab {
-                    Tab::Changes => self.load_selected_file_diff(),
-                    Tab::History => self.ensure_history_selection(),
+                    Tab::Changes => self.load_selected_file_diff(ctx),
+                    Tab::History => self.ensure_history_selection(ctx),
                 }
             }
             Action::Commit => {
+                if self.busy.is_some() {
+                    return;
+                }
                 let Some(root) = self.repo.as_ref().map(|repo| repo.root.clone()) else {
                     return;
                 };
                 let summary = self.commit_summary.clone();
                 let description = self.commit_description.clone();
-                match git_ops::commit_changes(
-                    &root,
-                    &summary,
-                    &description,
-                    &self.config.git_name,
-                    &self.config.git_email,
-                ) {
-                    Ok(short) => {
-                        self.clear_commit_form();
-                        self.file_filter.clear();
-                        self.file_filter_open = false;
-                        self.reset_history_selection();
-                        self.refresh_repo(None);
-                        self.set_toast(format!("Committed {short}"));
-                    }
-                    Err(error) => self.set_error(error),
-                }
+                let git_name = self.config.git_name.clone();
+                let git_email = self.config.git_email.clone();
+                let preferred = self.selected_file.clone();
+                self.busy = Some("Committing changes...".to_string());
+                let tx = self.tx.clone();
+                let ctx = ctx.clone();
+                std::thread::spawn(move || {
+                    let result = (|| -> Result<(String, SnapshotPayload), String> {
+                        let short = git_ops::commit_changes(
+                            &root,
+                            &summary,
+                            &description,
+                            &git_name,
+                            &git_email,
+                        )?;
+                        let payload = build_snapshot_payload(&root, preferred)?;
+                        Ok((short, payload))
+                    })();
+                    let _ = tx.send(JobDone::Commit(result));
+                    ctx.request_repaint();
+                });
             }
             Action::SelectCommit(oid) => {
-                self.load_commit_details(&oid, false);
+                self.history_selected = Some(oid.clone());
+                self.commit_details = None;
+                self.history_selected_file = None;
+                self.history_diff = DiffView::default();
+                self.load_commit_details(&oid, false, ctx);
             }
             Action::SelectCommitFile(path) => {
                 self.history_selected_file = Some(path.clone());
@@ -851,7 +1044,19 @@ impl App {
                     self.repo.as_ref().map(|repo| repo.root.clone()),
                     self.history_selected.clone(),
                 ) {
-                    self.history_diff = git_ops::commit_file_diff(&root, &oid, &path);
+                    self.history_diff = DiffView::default();
+                    let tx = self.tx.clone();
+                    let ctx = ctx.clone();
+                    let selected_path = path.clone();
+                    std::thread::spawn(move || {
+                        let view = git_ops::commit_file_diff(&root, &oid, &path);
+                        let _ = tx.send(JobDone::HistoryDiff {
+                            oid,
+                            path: selected_path,
+                            view,
+                        });
+                        ctx.request_repaint();
+                    });
                 }
             }
             Action::Fetch => self.start_fetch(ctx),
@@ -859,35 +1064,48 @@ impl App {
             Action::Push => self.start_push(ctx),
             Action::SwitchBranch(name) => {
                 self.show_branch_menu = false;
+                if self.busy.is_some() {
+                    return;
+                }
                 let Some(root) = self.repo.as_ref().map(|repo| repo.root.clone()) else {
                     return;
                 };
-                match git_ops::checkout_branch(&root, &name) {
-                    Ok(()) => {
-                        self.clear_commit_form();
-                        self.reset_history_selection();
-                        self.refresh_repo(None);
-                        self.set_toast(format!("Switched to {name}"));
-                    }
-                    Err(error) => self.set_error(error),
-                }
+                let preferred = self.selected_file.clone();
+                self.busy = Some("Switching branch...".to_string());
+                let tx = self.tx.clone();
+                let ctx = ctx.clone();
+                std::thread::spawn(move || {
+                    let result = (|| -> Result<(SnapshotPayload, String), String> {
+                        git_ops::checkout_branch(&root, &name)?;
+                        let payload = build_snapshot_payload(&root, preferred)?;
+                        Ok((payload, format!("Switched to {name}")))
+                    })();
+                    let _ = tx.send(JobDone::Branch(result));
+                    ctx.request_repaint();
+                });
             }
             Action::CreateBranch(name) => {
                 self.show_branch_menu = false;
+                if self.busy.is_some() {
+                    return;
+                }
                 let Some(root) = self.repo.as_ref().map(|repo| repo.root.clone()) else {
                     return;
                 };
-                match git_ops::create_branch(&root, &name) {
-                    Ok(()) => {
-                        self.new_branch_name.clear();
-                        self.branch_filter.clear();
-                        self.clear_commit_form();
-                        self.reset_history_selection();
-                        self.refresh_repo(None);
-                        self.set_toast(format!("Created and switched to {}", name.trim()));
-                    }
-                    Err(error) => self.set_error(error),
-                }
+                let preferred = self.selected_file.clone();
+                let message = format!("Created and switched to {}", name.trim());
+                self.busy = Some("Creating branch...".to_string());
+                let tx = self.tx.clone();
+                let ctx = ctx.clone();
+                std::thread::spawn(move || {
+                    let result = (|| -> Result<(SnapshotPayload, String), String> {
+                        git_ops::create_branch(&root, &name)?;
+                        let payload = build_snapshot_payload(&root, preferred)?;
+                        Ok((payload, message))
+                    })();
+                    let _ = tx.send(JobDone::BranchCreated(result));
+                    ctx.request_repaint();
+                });
             }
             Action::OpenDialog(kind) => {
                 self.close_menus();
@@ -968,41 +1186,63 @@ impl App {
                 }
             }
             Action::BrowseAddExisting => {
+                if self.busy.is_some() {
+                    return;
+                }
                 let mut dialog = rfd::FileDialog::new().set_title("Add an Existing Repository");
                 if let Some(repo) = &self.repo {
                     dialog = dialog.set_directory(&repo.root);
                 } else if let Some(home) = dirs::home_dir() {
                     dialog = dialog.set_directory(home);
                 }
-                if let Some(folder) = dialog.pick_folder() {
-                    self.open_repo_now(&folder, ctx);
-                }
+                self.busy = Some("Choosing repository folder...".to_string());
+                let tx = self.tx.clone();
+                let ctx = ctx.clone();
+                std::thread::spawn(move || {
+                    let folder = dialog.pick_folder();
+                    let _ = tx.send(JobDone::FolderPicked(FolderPickKind::AddExisting, folder));
+                    ctx.request_repaint();
+                });
             }
             Action::BrowseCloneParent => {
+                if self.busy.is_some() {
+                    return;
+                }
                 let mut start = config::expand_home(&self.clone_parent);
                 if !start.is_dir() {
                     start = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
                 }
-                if let Some(folder) = rfd::FileDialog::new()
+                let dialog = rfd::FileDialog::new()
                     .set_title("Choose Clone Location")
-                    .set_directory(start)
-                    .pick_folder()
-                {
-                    self.clone_parent = folder.to_string_lossy().into_owned();
-                }
+                    .set_directory(start);
+                self.busy = Some("Choosing folder...".to_string());
+                let tx = self.tx.clone();
+                let ctx = ctx.clone();
+                std::thread::spawn(move || {
+                    let folder = dialog.pick_folder();
+                    let _ = tx.send(JobDone::FolderPicked(FolderPickKind::CloneParent, folder));
+                    ctx.request_repaint();
+                });
             }
             Action::BrowseNewRepoParent => {
+                if self.busy.is_some() {
+                    return;
+                }
                 let mut start = config::expand_home(&self.new_repo_parent);
                 if !start.is_dir() {
                     start = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
                 }
-                if let Some(folder) = rfd::FileDialog::new()
+                let dialog = rfd::FileDialog::new()
                     .set_title("Choose Repository Location")
-                    .set_directory(start)
-                    .pick_folder()
-                {
-                    self.new_repo_parent = folder.to_string_lossy().into_owned();
-                }
+                    .set_directory(start);
+                self.busy = Some("Choosing folder...".to_string());
+                let tx = self.tx.clone();
+                let ctx = ctx.clone();
+                std::thread::spawn(move || {
+                    let folder = dialog.pick_folder();
+                    let _ = tx.send(JobDone::FolderPicked(FolderPickKind::NewRepoParent, folder));
+                    ctx.request_repaint();
+                });
             }
             Action::CloneRepository => self.spawn_clone(ctx),
             Action::CreateNewRepo => {
@@ -1011,20 +1251,24 @@ impl App {
                 }
                 let name = self.new_repo_name.trim().to_string();
                 let parent = config::expand_home(&self.new_repo_parent);
-                match git_ops::create_repository(
-                    &parent,
-                    &name,
-                    self.new_repo_readme,
-                    &self.config.git_name,
-                    &self.config.git_email,
-                ) {
-                    Ok(path) => {
-                        self.new_repo_name.clear();
-                        self.open_repo_now(&path, ctx);
-                        self.set_toast(format!("Created repository {name}"));
-                    }
-                    Err(error) => self.dialog_error = Some(error),
-                }
+                let readme = self.new_repo_readme;
+                let git_name = self.config.git_name.clone();
+                let git_email = self.config.git_email.clone();
+                self.dialog_error = None;
+                self.busy = Some("Creating repository...".to_string());
+                let tx = self.tx.clone();
+                let ctx = ctx.clone();
+                std::thread::spawn(move || {
+                    let result = (|| -> Result<(SnapshotPayload, String), String> {
+                        let path = git_ops::create_repository(
+                            &parent, &name, readme, &git_name, &git_email,
+                        )?;
+                        let payload = build_snapshot_payload(&path, None)?;
+                        Ok((payload, name))
+                    })();
+                    let _ = tx.send(JobDone::NewRepo(result));
+                    ctx.request_repaint();
+                });
             }
             Action::PublishRepository => self.spawn_publish(ctx),
             Action::LoadRepos => {
@@ -1035,7 +1279,10 @@ impl App {
             }
             Action::OpenUrl(url) => github::open_in_browser(&url),
             Action::DismissBanner => self.banner = None,
-            Action::Refresh => self.refresh_repo(None),
+            Action::Refresh => {
+                let preferred = self.selected_file.clone();
+                self.start_refresh(preferred, ctx);
+            }
         }
     }
 }

@@ -15,6 +15,9 @@ pub enum Icon {
     Branch,
     Chevron,
     Fetch,
+    ArrowUp,
+    ArrowDown,
+    Upload,
     User,
     Lock,
     Search,
@@ -147,6 +150,66 @@ pub fn paint_icon(painter: &Painter, center: Pos2, icon: Icon, color: Color32, s
                 painter.line_segment([end, end - dir * s * 0.24 - side * s * 0.20], stroke);
             }
             painter.add(egui::Shape::line(points, stroke));
+        }
+        Icon::ArrowUp => {
+            painter.line_segment(
+                [
+                    center + Vec2::new(0.0, s * 0.34),
+                    center + Vec2::new(0.0, -s * 0.34),
+                ],
+                stroke,
+            );
+            painter.add(egui::Shape::line(
+                vec![
+                    center + Vec2::new(-s * 0.24, -s * 0.10),
+                    center + Vec2::new(0.0, -s * 0.34),
+                    center + Vec2::new(s * 0.24, -s * 0.10),
+                ],
+                stroke,
+            ));
+        }
+        Icon::ArrowDown => {
+            painter.line_segment(
+                [
+                    center + Vec2::new(0.0, -s * 0.34),
+                    center + Vec2::new(0.0, s * 0.34),
+                ],
+                stroke,
+            );
+            painter.add(egui::Shape::line(
+                vec![
+                    center + Vec2::new(-s * 0.24, s * 0.10),
+                    center + Vec2::new(0.0, s * 0.34),
+                    center + Vec2::new(s * 0.24, s * 0.10),
+                ],
+                stroke,
+            ));
+        }
+        Icon::Upload => {
+            painter.line_segment(
+                [
+                    center + Vec2::new(0.0, s * 0.16),
+                    center + Vec2::new(0.0, -s * 0.32),
+                ],
+                stroke,
+            );
+            painter.add(egui::Shape::line(
+                vec![
+                    center + Vec2::new(-s * 0.22, -s * 0.10),
+                    center + Vec2::new(0.0, -s * 0.32),
+                    center + Vec2::new(s * 0.22, -s * 0.10),
+                ],
+                stroke,
+            ));
+            painter.add(egui::Shape::line(
+                vec![
+                    center + Vec2::new(-s * 0.34, s * 0.12),
+                    center + Vec2::new(-s * 0.34, s * 0.34),
+                    center + Vec2::new(s * 0.34, s * 0.34),
+                    center + Vec2::new(s * 0.34, s * 0.12),
+                ],
+                stroke,
+            ));
         }
         Icon::User => {
             painter.circle_stroke(center + Vec2::new(0.0, -s * 0.20), s * 0.20, stroke);
@@ -583,53 +646,51 @@ pub fn top_selector(
 
 pub fn top_action_button(
     ui: &mut Ui,
-    width: f32,
-    height: f32,
     label: &str,
-    primary: bool,
+    icon: Icon,
     enabled: bool,
     p: &Palette,
 ) -> Response {
+    let height = 40.0;
+    let value_font = theme::medium_font(13.5);
+    let width = (38.0 + text_width(ui, label, &value_font) + 16.0).max(132.0);
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), Sense::click());
     let hovered = enabled && response.hovered();
-    let font = theme::medium_font(12.5);
-    let label = truncate_to_width(ui, label, (width - 18.0).max(12.0), &font);
-    let fill = if !enabled {
-        p.top_button_bg
-    } else if primary {
-        if hovered {
-            p.accent_hover
-        } else {
-            p.accent
-        }
-    } else if hovered {
-        p.top_button_hover
-    } else {
-        p.top_button_bg
-    };
     let painter = ui.painter();
-    painter.rect_filled(rect, CornerRadius::same(6), fill);
-    if !primary && enabled {
-        painter.rect_stroke(
-            rect,
-            CornerRadius::same(6),
-            Stroke::new(1.0_f32, p.top_button_border),
-            StrokeKind::Inside,
-        );
+    if hovered {
+        painter.rect_filled(rect, CornerRadius::same(6), p.top_button_hover);
     }
-    let text_color = if !enabled {
-        p.top_bar_muted
-    } else if primary {
-        Color32::WHITE
-    } else {
-        p.top_bar_text
-    };
-    painter.text(
-        rect.center(),
-        Align2::CENTER_CENTER,
-        label,
-        font,
-        text_color,
+    paint_icon(
+        painter,
+        Pos2::new(rect.left() + 19.0, rect.center().y),
+        icon,
+        p.top_bar_muted,
+        19.0,
+    );
+    let text_left = rect.left() + 38.0;
+    let value = truncate_to_width(ui, label, (width - 54.0).max(24.0), &value_font);
+    let clip = Rect::from_min_max(
+        Pos2::new(text_left, rect.top()),
+        Pos2::new(rect.right() - 12.0, rect.bottom()),
+    );
+    let clipped = painter.with_clip_rect(clip);
+    clipped.text(
+        Pos2::new(text_left, rect.center().y - 9.0),
+        Align2::LEFT_CENTER,
+        "Sync",
+        FontId::proportional(10.5),
+        p.top_bar_muted,
+    );
+    clipped.text(
+        Pos2::new(text_left, rect.center().y + 7.0),
+        Align2::LEFT_CENTER,
+        value,
+        value_font,
+        if enabled {
+            p.top_bar_text
+        } else {
+            p.top_bar_muted
+        },
     );
     response
 }

@@ -43,6 +43,9 @@ impl eframe::App for App {
             self.render_popovers(ctx);
             self.render_toast(ctx);
         }
+        if self.busy.is_some() {
+            ctx.request_repaint_after(Duration::from_millis(100));
+        }
         self.process_pending(ctx);
     }
 }
@@ -176,7 +179,7 @@ impl App {
                     if let Some(label) = &busy {
                         let time = ui.input(|input| input.time);
                         let (rect, _) =
-                            ui.allocate_exact_size(Vec2::new(190.0, 34.0), Sense::hover());
+                            ui.allocate_exact_size(Vec2::new(190.0, 40.0), Sense::hover());
                         let painter = ui.painter();
                         widgets::paint_spinner(
                             painter,
@@ -204,10 +207,8 @@ impl App {
                             SyncAction::PublishRepository => {
                                 if widgets::top_action_button(
                                     ui,
-                                    166.0,
-                                    34.0,
                                     "Publish repository",
-                                    true,
+                                    Icon::Upload,
                                     true,
                                     &p,
                                 )
@@ -219,10 +220,8 @@ impl App {
                             SyncAction::PublishBranch => {
                                 if widgets::top_action_button(
                                     ui,
-                                    140.0,
-                                    34.0,
                                     "Publish branch",
-                                    true,
+                                    Icon::Upload,
                                     true,
                                     &p,
                                 )
@@ -237,10 +236,8 @@ impl App {
                                 } else {
                                     "Push origin".to_string()
                                 };
-                                if widgets::top_action_button(
-                                    ui, 130.0, 34.0, &label, true, true, &p,
-                                )
-                                .clicked()
+                                if widgets::top_action_button(ui, &label, Icon::ArrowUp, true, &p)
+                                    .clicked()
                                 {
                                     self.pending.push(Action::Push);
                                 }
@@ -251,10 +248,8 @@ impl App {
                                 } else {
                                     "Pull origin".to_string()
                                 };
-                                if widgets::top_action_button(
-                                    ui, 130.0, 34.0, &label, true, true, &p,
-                                )
-                                .clicked()
+                                if widgets::top_action_button(ui, &label, Icon::ArrowDown, true, &p)
+                                    .clicked()
                                 {
                                     self.pending.push(Action::Pull);
                                 }
@@ -262,10 +257,8 @@ impl App {
                             SyncAction::Fetch => {
                                 if widgets::top_action_button(
                                     ui,
-                                    118.0,
-                                    34.0,
                                     "Fetch origin",
-                                    false,
+                                    Icon::Fetch,
                                     true,
                                     &p,
                                 )
