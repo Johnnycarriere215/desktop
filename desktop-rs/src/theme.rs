@@ -25,6 +25,19 @@ pub fn semibold_font(size: f32) -> FontId {
     FontId::new(size, semibold_family())
 }
 
+pub fn load_logo_texture(ctx: &egui::Context) -> egui::TextureHandle {
+    let image = image::load_from_memory(include_bytes!("../assets/github-desktop-logo.png"))
+        .expect("embedded GitHub Desktop logo must decode")
+        .to_rgba8();
+    let size = [image.width() as usize, image.height() as usize];
+    let pixels = image.into_raw();
+    ctx.load_texture(
+        "github_desktop_logo",
+        egui::ColorImage::from_rgba_unmultiplied(size, &pixels),
+        egui::TextureOptions::LINEAR,
+    )
+}
+
 pub fn install_fonts(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
     fonts.font_data.insert(

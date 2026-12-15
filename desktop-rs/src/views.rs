@@ -877,6 +877,7 @@ impl App {
         let p = self.palette;
         let user = self.config.user.clone();
         let busy = self.busy.clone();
+        let logo = self.logo_texture.id();
 
         egui::TopBottomPanel::top("toolbar")
             .exact_height(56.0)
@@ -889,7 +890,7 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 10.0;
                     let (rect, _) = ui.allocate_exact_size(Vec2::new(34.0, 34.0), Sense::hover());
-                    widgets::paint_logo(ui.painter(), rect.center(), 16.0, &p);
+                    widgets::paint_logo(ui.painter(), rect.center(), 16.0, logo);
                     ui.label(
                         RichText::new("GitHub Desktop")
                             .size(15.0)
@@ -952,6 +953,7 @@ impl App {
             .frame(egui::Frame::new().fill(p.bg).inner_margin(Margin::same(0)))
             .show(ctx, |ui| {
                 let full = ui.available_size();
+                ui.add_space(28.0);
                 ui.horizontal(|ui| {
                     ui.add_space((full.x * 0.055).clamp(20.0, 64.0));
                     ui.vertical(|ui| {

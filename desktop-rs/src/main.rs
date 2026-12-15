@@ -45,11 +45,20 @@ fn main() -> eframe::Result<()> {
         .and_then(|index| args.get(index + 1))
         .map(PathBuf::from);
 
+    let icon_image = image::load_from_memory(include_bytes!("../assets/github-desktop-logo.png"))
+        .expect("embedded GitHub Desktop logo must decode")
+        .to_rgba8();
+    let window_icon = eframe::egui::IconData {
+        rgba: icon_image.as_raw().clone(),
+        width: icon_image.width(),
+        height: icon_image.height(),
+    };
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_inner_size([1180.0, 760.0])
             .with_min_inner_size([920.0, 600.0])
-            .with_app_id("github-desktop-rs"),
+            .with_app_id("github-desktop-rs")
+            .with_icon(std::sync::Arc::new(window_icon)),
         renderer: eframe::Renderer::Glow,
         ..Default::default()
     };

@@ -366,14 +366,14 @@ pub fn paint_avatar(
     }
 }
 
-pub fn paint_logo(painter: &Painter, center: Pos2, radius: f32, p: &Palette) {
-    painter.circle_filled(center, radius, p.accent);
-    painter.circle_stroke(
-        center,
-        radius - 1.0,
-        Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 55)),
+pub fn paint_logo(painter: &Painter, center: Pos2, radius: f32, logo: egui::TextureId) {
+    let rect = Rect::from_center_size(center, Vec2::splat(radius * 2.0));
+    painter.image(
+        logo,
+        rect,
+        Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(1.0, 1.0)),
+        Color32::WHITE,
     );
-    paint_icon(painter, center, Icon::Branch, Color32::WHITE, radius * 1.25);
 }
 
 pub fn draw_checkbox(

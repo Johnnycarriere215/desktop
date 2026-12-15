@@ -107,6 +107,7 @@ pub struct App {
     pub palette: Palette,
     pub applied_dark: Option<bool>,
     pub system_dark: bool,
+    pub logo_texture: egui::TextureHandle,
 
     pub repo: Option<RepoSnapshot>,
     pub tab: Tab,
@@ -178,6 +179,7 @@ impl App {
         };
         theme::install_fonts(&cc.egui_ctx);
         theme::apply_style(&cc.egui_ctx, &palette);
+        let logo_texture = theme::load_logo_texture(&cc.egui_ctx);
         let (tx, rx) = channel();
         let default_parent = config::default_clone_parent();
 
@@ -186,6 +188,7 @@ impl App {
             palette,
             applied_dark: Some(dark),
             system_dark,
+            logo_texture,
             repo: None,
             tab: Tab::Changes,
             selected_file: None,
