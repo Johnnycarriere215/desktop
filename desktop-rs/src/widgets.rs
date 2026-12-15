@@ -410,7 +410,7 @@ pub fn draw_checkbox(
         painter.rect_stroke(
             rect,
             radius,
-            Stroke::new(1.0_f32, if hovered { p.accent } else { p.border_strong }),
+            Stroke::new(1.0_f32, if hovered { p.accent } else { p.input_border }),
             StrokeKind::Inside,
         );
     }
@@ -506,7 +506,7 @@ pub fn radio_button(ui: &mut Ui, selected: bool, label: &str, p: &Palette) -> Re
         ui.painter().circle_stroke(
             center,
             7.0,
-            Stroke::new(1.0_f32, if hovered { p.accent } else { p.border_strong }),
+            Stroke::new(1.0_f32, if hovered { p.accent } else { p.input_border }),
         );
     }
     let label = truncate_to_width(ui, label, (width - 22.0).max(0.0), &font);
@@ -523,7 +523,7 @@ pub fn radio_button(ui: &mut Ui, selected: bool, label: &str, p: &Palette) -> Re
 pub fn input_frame(p: &Palette) -> egui::Frame {
     egui::Frame::new()
         .fill(p.input_bg)
-        .stroke(Stroke::new(1.0_f32, p.border))
+        .stroke(Stroke::new(1.0_f32, p.input_border))
         .corner_radius(CornerRadius::same(6))
         .inner_margin(Margin::symmetric(10, 5))
 }
@@ -613,7 +613,7 @@ pub fn top_action_button(
         painter.rect_stroke(
             rect,
             CornerRadius::same(6),
-            Stroke::new(1.0_f32, p.top_button_border),
+            Stroke::new(1.0_f32, p.input_border),
             StrokeKind::Inside,
         );
     }
@@ -666,7 +666,7 @@ pub fn action_button(
         painter.rect_stroke(
             rect,
             CornerRadius::same(6),
-            Stroke::new(1.0_f32, p.border_strong),
+            Stroke::new(1.0_f32, p.input_border),
             StrokeKind::Inside,
         );
     }
@@ -721,7 +721,7 @@ pub fn welcome_button(
             if primary {
                 Color32::TRANSPARENT
             } else {
-                p.border_strong
+                p.input_border
             },
         ),
         StrokeKind::Inside,

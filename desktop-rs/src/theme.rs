@@ -90,13 +90,13 @@ pub struct Palette {
     pub top_bar_muted: Color32,
     pub top_button_bg: Color32,
     pub top_button_hover: Color32,
-    pub top_button_border: Color32,
     pub bg: Color32,
     pub panel: Color32,
     pub panel_alt: Color32,
     pub overlay: Color32,
     pub border: Color32,
     pub border_strong: Color32,
+    pub input_border: Color32,
     pub text: Color32,
     pub text_muted: Color32,
     pub text_faint: Color32,
@@ -135,18 +135,18 @@ impl Palette {
             top_bar_muted: Color32::from_rgb(92, 102, 122),
             top_button_bg: Color32::from_rgb(247, 248, 251),
             top_button_hover: Color32::from_rgb(238, 241, 246),
-            top_button_border: Color32::from_rgb(220, 225, 234),
             bg: Color32::from_rgb(238, 241, 246),
             panel: Color32::from_rgb(255, 255, 255),
             panel_alt: Color32::from_rgb(247, 248, 251),
             overlay: Color32::from_rgb(255, 255, 255),
             border: Color32::from_rgb(220, 225, 234),
             border_strong: Color32::from_rgb(196, 203, 216),
+            input_border: Color32::from_rgb(128, 138, 156),
             text: Color32::from_rgb(18, 22, 29),
             text_muted: Color32::from_rgb(74, 84, 104),
             text_faint: Color32::from_rgb(92, 102, 122),
             accent: Color32::from_rgb(74, 84, 214),
-            accent_hover: Color32::from_rgb(91, 103, 241),
+            accent_hover: Color32::from_rgb(80, 92, 230),
             accent_fg: Color32::from_rgb(74, 84, 214),
             accent_soft: Color32::from_rgb(222, 225, 243),
             success: Color32::from_rgb(8, 115, 79),
@@ -166,7 +166,7 @@ impl Palette {
             button_bg: Color32::from_rgb(247, 248, 251),
             button_hover: Color32::from_rgb(238, 241, 246),
             disabled_bg: Color32::from_rgb(228, 232, 240),
-            disabled_text: Color32::from_rgb(111, 122, 141),
+            disabled_text: Color32::from_rgb(90, 100, 120),
             diff_gutter_text: Color32::from_rgb(74, 84, 104),
         }
     }
@@ -180,17 +180,17 @@ impl Palette {
             top_bar_muted: Color32::from_rgb(138, 147, 166),
             top_button_bg: Color32::from_rgb(23, 28, 37),
             top_button_hover: Color32::from_rgb(29, 35, 46),
-            top_button_border: Color32::from_rgb(42, 49, 64),
             bg: Color32::from_rgb(14, 17, 22),
             panel: Color32::from_rgb(18, 22, 29),
             panel_alt: Color32::from_rgb(23, 28, 37),
             overlay: Color32::from_rgb(29, 35, 46),
             border: Color32::from_rgb(29, 35, 46),
             border_strong: Color32::from_rgb(42, 49, 64),
+            input_border: Color32::from_rgb(102, 112, 130),
             text: Color32::from_rgb(226, 230, 238),
             text_muted: Color32::from_rgb(169, 177, 194),
             text_faint: Color32::from_rgb(138, 147, 166),
-            accent: Color32::from_rgb(91, 103, 241),
+            accent: Color32::from_rgb(85, 97, 236),
             accent_hover: Color32::from_rgb(74, 84, 214),
             accent_fg: Color32::from_rgb(149, 159, 248),
             accent_soft: Color32::from_rgb(23, 27, 48),
@@ -211,7 +211,7 @@ impl Palette {
             button_bg: Color32::from_rgb(23, 28, 37),
             button_hover: Color32::from_rgb(29, 35, 46),
             disabled_bg: Color32::from_rgb(29, 35, 46),
-            disabled_text: Color32::from_rgb(116, 128, 148),
+            disabled_text: Color32::from_rgb(138, 147, 166),
             diff_gutter_text: Color32::from_rgb(169, 177, 194),
         }
     }
@@ -251,7 +251,7 @@ pub fn apply_style(ctx: &egui::Context, palette: &Palette) {
 
     visuals.widgets.inactive.bg_fill = palette.button_bg;
     visuals.widgets.inactive.weak_bg_fill = palette.button_bg;
-    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, palette.border);
+    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, palette.input_border);
     visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, palette.text);
     visuals.widgets.inactive.corner_radius = CornerRadius::same(6);
     visuals.widgets.inactive.expansion = 0.0;
