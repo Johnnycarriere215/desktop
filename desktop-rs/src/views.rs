@@ -2,11 +2,11 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use eframe::egui::{
-    self, Align, Align2, Color32, CornerRadius, FontId, Layout, Margin, Pos2, RichText, ScrollArea,
-    Sense, Stroke, Ui, Vec2,
+    self, Align, Align2, Color32, CornerRadius, FontId, Layout, Margin, Pos2, Rect, RichText,
+    ScrollArea, Sense, Stroke, StrokeKind, Ui, Vec2,
 };
 
-use crate::app::{sync_action, Action, App, DialogKind, SyncAction, Tab};
+use crate::app::{github_web_url, sync_action, Action, App, DialogKind, MenuId, SyncAction, Tab};
 use crate::config::{self, ThemePreference};
 use crate::git_ops::{self, CommitDetails, DiffView, FileChange};
 use crate::theme::{self, Palette};
@@ -26,10 +26,36 @@ impl eframe::App for App {
                 self.show_repo_menu = false;
                 self.show_branch_menu = false;
                 self.show_account_menu = false;
+                self.open_menu = None;
             }
         }
         if refresh && self.repo.is_some() && self.active_dialog.is_none() {
             self.pending.push(Action::Refresh);
+        }
+        let shortcut_mods = egui::Modifiers {
+            ctrl: true,
+            shift: true,
+            alt: false,
+            mac_cmd: false,
+            command: false,
+        };
+        let (open_editor, show_files, view_github) = ctx.input_mut(|input| {
+            (
+                input.consume_key(shortcut_mods, egui::Key::A),
+                input.consume_key(shortcut_mods, egui::Key::F),
+                input.consume_key(shortcut_mods, egui::Key::G),
+            )
+        });
+        if self.repo.is_some() && self.active_dialog.is_none() {
+            if open_editor {
+                self.pending.push(Action::OpenInEditor);
+            }
+            if show_files {
+                self.pending.push(Action::ShowInFileManager);
+            }
+            if view_github {
+                self.pending.push(Action::ViewOnGitHub);
+            }
         }
 
         if self.repo.is_some() {
@@ -52,6 +78,7 @@ impl eframe::App for App {
 
 impl App {
     fn render_main(&mut self, ctx: &egui::Context) {
+        self.render_menu_bar(ctx);
         self.render_toolbar(ctx);
         if self.banner.is_some() {
             self.render_banner_panel(ctx);
@@ -95,6 +122,381 @@ impl App {
             });
     }
 
+    fn render_menu_bar(&mut self, ctx: &egui::Context) {
+        let p = self.palette;
+        egui::TopBottomPanel::top("menu_bar")
+            .exact_height(24.0)
+            .frame(
+                egui::Frame::new()
+                    .fill(p.menu_bar)
+                    .inner_margin(Margin::same(0)),
+            )
+            .show(ctx, |ui| {
+                let (rect, _) =
+                    ui.allocate_exact_size(Vec2::new(ui.available_width(), 24.0), Sense::hover());
+                ui.painter()
+                    .rect_filled(rect, CornerRadius::same(0), p.menu_bar);
+                let font = FontId::proportional(12.5);
+                let items = [
+                    (MenuId::File, "File"),
+                    (MenuId::Edit, "Edit"),
+                    (MenuId::View, "View"),
+                    (MenuId::Repository, "Repository"),
+                    (MenuId::Branch, "Branch"),
+                    (MenuId::Help, "Help"),
+                ];
+                let mut x = rect.left();
+                for (id, label) in items {
+                    let width = widgets::text_width(ui, label, &font) + 12.0;
+                    let item_rect = Rect::from_min_size(
+                        Pos2::new(x, rect.top()),
+                        Vec2::new(width, rect.height()),
+                    );
+                    let response = ui.interact(
+                        item_rect,
+                        egui::Id::new(("menu_bar_item", label)),
+                        Sense::click(),
+                    );
+                    let active = self.open_menu == Some(id);
+                    if active || response.hovered() {
+                        let hover = if p.dark {
+                            Color32::from_rgb(45, 46, 72)
+                        } else {
+                            p.button_hover
+                        };
+                        ui.painter()
+                            .rect_filled(item_rect, CornerRadius::same(0), hover);
+                    }
+                    ui.painter().text(
+                        Pos2::new(item_rect.left() + 6.0, item_rect.center().y),
+                        Align2::LEFT_CENTER,
+                        label,
+                        font.clone(),
+                        p.menu_bar_text,
+                    );
+                    if response.clicked() {
+                        if active {
+                            self.open_menu = None;
+                        } else {
+                            self.open_menu = Some(id);
+                            self.menu_anchor_x = item_rect.left();
+                            self.show_repo_menu = false;
+                            self.show_branch_menu = false;
+                            self.show_account_menu = false;
+                        }
+                    }
+                    x += width;
+                }
+                ui.painter().line_segment(
+                    [
+                        Pos2::new(rect.left(), rect.bottom()),
+                        Pos2::new(rect.right(), rect.bottom()),
+                    ],
+                    Stroke::new(1.0_f32, p.toolbar_border),
+                );
+            });
+    }
+
+    fn render_menu_popup(&mut self, ctx: &egui::Context) {
+        let Some(menu) = self.open_menu else {
+            return;
+        };
+        let p = self.palette;
+        let screen = ctx.screen_rect();
+        let x = self
+            .menu_anchor_x
+            .clamp(4.0, (screen.width() - 264.0).max(4.0));
+        let has_repo = self.repo.is_some();
+        let busy = self.busy.is_some();
+        let has_github = self
+            .repo
+            .as_ref()
+            .and_then(|repo| repo.remote_url.as_deref())
+            .and_then(github_web_url)
+            .is_some();
+        let mut actions: Vec<Action> = Vec::new();
+        let mut close = false;
+        let row_width = 216.0;
+        egui::Area::new(egui::Id::new("app_menu_popup"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(Pos2::new(x, 24.0))
+            .show(ctx, |ui| {
+                popover_frame(&p).show(ui, |ui| {
+                    ui.set_width(row_width);
+                    ui.spacing_mut().item_spacing.y = 1.0;
+                    let sep = |ui: &mut Ui| {
+                        ui.add_space(3.0);
+                        let (rect, _) =
+                            ui.allocate_exact_size(Vec2::new(row_width, 1.0), Sense::hover());
+                        ui.painter()
+                            .rect_filled(rect, CornerRadius::same(0), p.border_strong);
+                        ui.add_space(3.0);
+                    };
+                    match menu {
+                        MenuId::File => {
+                            if widgets::menu_item(ui, row_width, "New Repository...", "", true, &p)
+                                .clicked()
+                            {
+                                close = true;
+                                actions.push(Action::OpenDialog(DialogKind::NewRepo));
+                            }
+                            if widgets::menu_item(
+                                ui,
+                                row_width,
+                                "Add Local Repository...",
+                                "",
+                                true,
+                                &p,
+                            )
+                            .clicked()
+                            {
+                                close = true;
+                                actions.push(Action::BrowseAddExisting);
+                            }
+                            if widgets::menu_item(
+                                ui,
+                                row_width,
+                                "Clone Repository...",
+                                "",
+                                true,
+                                &p,
+                            )
+                            .clicked()
+                            {
+                                close = true;
+                                actions.push(Action::OpenDialog(DialogKind::Clone));
+                            }
+                            sep(ui);
+                            if widgets::menu_item(ui, row_width, "Options...", "Ctrl+,", true, &p)
+                                .clicked()
+                            {
+                                close = true;
+                                actions.push(Action::OpenDialog(DialogKind::Options));
+                            }
+                            if widgets::menu_item(ui, row_width, "Exit", "Ctrl+Q", true, &p)
+                                .clicked()
+                            {
+                                close = true;
+                                actions.push(Action::Quit);
+                            }
+                        }
+                        MenuId::Edit => {
+                            for (label, shortcut) in [("Undo", "Ctrl+Z"), ("Redo", "Ctrl+Shift+Z")]
+                            {
+                                if widgets::menu_item(ui, row_width, label, shortcut, true, &p)
+                                    .clicked()
+                                {
+                                    close = true;
+                                }
+                            }
+                            sep(ui);
+                            for (label, shortcut) in [
+                                ("Cut", "Ctrl+X"),
+                                ("Copy", "Ctrl+C"),
+                                ("Paste", "Ctrl+V"),
+                                ("Select All", "Ctrl+A"),
+                            ] {
+                                if widgets::menu_item(ui, row_width, label, shortcut, true, &p)
+                                    .clicked()
+                                {
+                                    close = true;
+                                }
+                            }
+                        }
+                        MenuId::View => {
+                            if widgets::menu_item(ui, row_width, "Changes", "Ctrl+1", has_repo, &p)
+                                .clicked()
+                                && has_repo
+                            {
+                                close = true;
+                                actions.push(Action::SelectTab(Tab::Changes));
+                            }
+                            if widgets::menu_item(ui, row_width, "History", "Ctrl+2", has_repo, &p)
+                                .clicked()
+                                && has_repo
+                            {
+                                close = true;
+                                actions.push(Action::SelectTab(Tab::History));
+                            }
+                            sep(ui);
+                            if widgets::menu_item(ui, row_width, "Repository List", "", true, &p)
+                                .clicked()
+                            {
+                                close = true;
+                                self.show_repo_menu = true;
+                                self.repo_filter.clear();
+                            }
+                            if widgets::menu_item(ui, row_width, "Branch List", "", has_repo, &p)
+                                .clicked()
+                                && has_repo
+                            {
+                                close = true;
+                                self.show_branch_menu = true;
+                            }
+                            sep(ui);
+                            if widgets::menu_item(
+                                ui,
+                                row_width,
+                                "Toggle Full Screen",
+                                "F11",
+                                true,
+                                &p,
+                            )
+                            .clicked()
+                            {
+                                close = true;
+                                actions.push(Action::ToggleFullscreen);
+                            }
+                        }
+                        MenuId::Repository => {
+                            for (label, action_id) in [
+                                ("Fetch origin", 0u8),
+                                ("Pull origin", 1u8),
+                                ("Push origin", 2u8),
+                            ] {
+                                let enabled = has_repo && !busy;
+                                if widgets::menu_item(ui, row_width, label, "", enabled, &p)
+                                    .clicked()
+                                    && enabled
+                                {
+                                    close = true;
+                                    actions.push(match action_id {
+                                        0 => Action::Fetch,
+                                        1 => Action::Pull,
+                                        _ => Action::Push,
+                                    });
+                                }
+                            }
+                            sep(ui);
+                            if widgets::menu_item(
+                                ui,
+                                row_width,
+                                "Open in External Editor",
+                                "Ctrl+Shift+A",
+                                has_repo,
+                                &p,
+                            )
+                            .clicked()
+                                && has_repo
+                            {
+                                close = true;
+                                actions.push(Action::OpenInEditor);
+                            }
+                            if widgets::menu_item(
+                                ui,
+                                row_width,
+                                "Show in File Manager",
+                                "Ctrl+Shift+F",
+                                has_repo,
+                                &p,
+                            )
+                            .clicked()
+                                && has_repo
+                            {
+                                close = true;
+                                actions.push(Action::ShowInFileManager);
+                            }
+                            if widgets::menu_item(
+                                ui,
+                                row_width,
+                                "View on GitHub",
+                                "Ctrl+Shift+G",
+                                has_github,
+                                &p,
+                            )
+                            .clicked()
+                                && has_github
+                            {
+                                close = true;
+                                actions.push(Action::ViewOnGitHub);
+                            }
+                            sep(ui);
+                            if widgets::menu_item(
+                                ui,
+                                row_width,
+                                "Repository Settings...",
+                                "",
+                                has_repo,
+                                &p,
+                            )
+                            .clicked()
+                                && has_repo
+                            {
+                                close = true;
+                                actions.push(Action::OpenDialog(DialogKind::Options));
+                            }
+                        }
+                        MenuId::Branch => {
+                            if widgets::menu_item(ui, row_width, "New Branch...", "", has_repo, &p)
+                                .clicked()
+                                && has_repo
+                            {
+                                close = true;
+                                self.show_branch_menu = true;
+                            }
+                            if widgets::menu_item(
+                                ui,
+                                row_width,
+                                "Switch Branch...",
+                                "",
+                                has_repo,
+                                &p,
+                            )
+                            .clicked()
+                                && has_repo
+                            {
+                                close = true;
+                                self.show_branch_menu = true;
+                            }
+                        }
+                        MenuId::Help => {
+                            if widgets::menu_item(
+                                ui,
+                                row_width,
+                                "GitHub Desktop Documentation",
+                                "",
+                                true,
+                                &p,
+                            )
+                            .clicked()
+                            {
+                                close = true;
+                                actions.push(Action::OpenUrl(
+                                    "https://docs.github.com/desktop".to_string(),
+                                ));
+                            }
+                            if widgets::menu_item(ui, row_width, "Report Issue", "", true, &p)
+                                .clicked()
+                            {
+                                close = true;
+                                actions.push(Action::OpenUrl(
+                                    "https://github.com/desktop/desktop/issues".to_string(),
+                                ));
+                            }
+                            sep(ui);
+                            if widgets::menu_item(
+                                ui,
+                                row_width,
+                                "About GitHub Desktop",
+                                "",
+                                true,
+                                &p,
+                            )
+                            .clicked()
+                            {
+                                close = true;
+                                actions.push(Action::ShowAbout);
+                            }
+                        }
+                    }
+                });
+            });
+        if close {
+            self.open_menu = None;
+        }
+        self.pending.extend(actions);
+    }
+
     fn render_toolbar(&mut self, ctx: &egui::Context) {
         let p = self.palette;
         let repo_name = self
@@ -130,166 +532,189 @@ impl App {
             .as_ref()
             .map(|repo| repo.detached)
             .unwrap_or(false);
+        let last_fetched = self.repo.as_ref().and_then(|repo| repo.last_fetched);
         let busy = self.busy.clone();
-        let user = self.config.user.clone();
 
         egui::TopBottomPanel::top("toolbar")
-            .exact_height(56.0)
+            .exact_height(42.0)
             .frame(
                 egui::Frame::new()
                     .fill(p.top_bar)
-                    .inner_margin(Margin::symmetric(12, 8)),
+                    .inner_margin(Margin::same(0)),
             )
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    let repo_response = widgets::top_selector(
-                        ui,
-                        286.0,
-                        40.0,
-                        "Current repository",
-                        &repo_name,
-                        Icon::Repo,
-                        &p,
+                let (rect, _) =
+                    ui.allocate_exact_size(Vec2::new(ui.available_width(), 42.0), Sense::hover());
+                ui.painter()
+                    .rect_filled(rect, CornerRadius::same(0), p.top_bar);
+                for sep_offset in [405.0_f32, 598.0_f32] {
+                    let x = rect.left() + sep_offset;
+                    ui.painter().line_segment(
+                        [Pos2::new(x, rect.top()), Pos2::new(x, rect.bottom())],
+                        Stroke::new(1.0_f32, p.toolbar_separator),
                     );
-                    if repo_response.clicked() {
-                        let opening = !self.show_repo_menu;
-                        self.show_repo_menu = opening;
-                        if opening {
-                            self.repo_filter.clear();
-                        }
-                        self.show_branch_menu = false;
-                        self.show_account_menu = false;
-                    }
-                    let branch_response = widgets::top_selector(
-                        ui,
-                        224.0,
-                        40.0,
-                        "Current branch",
-                        &branch_label,
-                        Icon::Branch,
-                        &p,
-                    );
-                    if branch_response.clicked() {
-                        self.show_branch_menu = !self.show_branch_menu;
-                        self.show_repo_menu = false;
-                        self.show_account_menu = false;
-                    }
+                }
 
-                    if let Some(label) = &busy {
-                        let time = ui.input(|input| input.time);
-                        let (rect, _) =
-                            ui.allocate_exact_size(Vec2::new(190.0, 40.0), Sense::hover());
-                        let painter = ui.painter();
-                        widgets::paint_spinner(
-                            painter,
-                            Pos2::new(rect.left() + 12.0, rect.center().y),
-                            7.0,
-                            p.top_bar_text,
-                            time,
-                        );
-                        let busy_font = FontId::proportional(12.0);
-                        let busy_label = widgets::truncate_to_width(
-                            ui,
-                            label,
-                            (rect.width() - 34.0).max(20.0),
-                            &busy_font,
-                        );
-                        painter.with_clip_rect(rect).text(
-                            Pos2::new(rect.left() + 28.0, rect.center().y),
-                            Align2::LEFT_CENTER,
-                            busy_label,
-                            busy_font,
-                            p.top_bar_muted,
-                        );
-                    } else {
-                        match sync_action(has_remote, has_upstream, detached, ahead, behind) {
+                let repo_rect = Rect::from_min_size(
+                    Pos2::new(rect.left() + 6.0, rect.top() + 4.0),
+                    Vec2::new(204.0, 34.0),
+                );
+                let repo_response =
+                    ui.interact(repo_rect, egui::Id::new("toolbar_repo"), Sense::click());
+                widgets::paint_toolbar_selector(
+                    ui,
+                    repo_rect,
+                    "Current repository",
+                    &repo_name,
+                    Icon::Lock,
+                    true,
+                    repo_response.hovered(),
+                    &p,
+                );
+                if repo_response.clicked() {
+                    let opening = !self.show_repo_menu;
+                    self.show_repo_menu = opening;
+                    if opening {
+                        self.repo_filter.clear();
+                    }
+                    self.show_branch_menu = false;
+                    self.show_account_menu = false;
+                    self.open_menu = None;
+                }
+
+                let branch_rect = Rect::from_min_size(
+                    Pos2::new(rect.left() + 220.0, rect.top() + 4.0),
+                    Vec2::new(178.0, 34.0),
+                );
+                let branch_response =
+                    ui.interact(branch_rect, egui::Id::new("toolbar_branch"), Sense::click());
+                widgets::paint_toolbar_selector(
+                    ui,
+                    branch_rect,
+                    "Current branch",
+                    &branch_label,
+                    Icon::Branch,
+                    false,
+                    branch_response.hovered(),
+                    &p,
+                );
+                if branch_response.clicked() {
+                    self.show_branch_menu = !self.show_branch_menu;
+                    self.show_repo_menu = false;
+                    self.show_account_menu = false;
+                    self.open_menu = None;
+                }
+
+                let action_rect = Rect::from_min_size(
+                    Pos2::new(rect.left() + 406.0, rect.top() + 4.0),
+                    Vec2::new(190.0, 34.0),
+                );
+                if let Some(label) = &busy {
+                    let time = ui.input(|input| input.time);
+                    widgets::paint_spinner(
+                        ui.painter(),
+                        Pos2::new(action_rect.left() + 17.0, action_rect.center().y),
+                        7.0,
+                        p.top_bar_text,
+                        time,
+                    );
+                    let busy_font = FontId::proportional(12.0);
+                    let busy_label = widgets::truncate_to_width(
+                        ui,
+                        label,
+                        (action_rect.width() - 44.0).max(20.0),
+                        &busy_font,
+                    );
+                    ui.painter().with_clip_rect(action_rect).text(
+                        Pos2::new(action_rect.left() + 35.0, action_rect.center().y),
+                        Align2::LEFT_CENTER,
+                        busy_label,
+                        busy_font,
+                        p.top_bar_muted,
+                    );
+                } else {
+                    let action = sync_action(has_remote, has_upstream, detached, ahead, behind);
+                    let (title, subtitle, icon) = match action {
+                        SyncAction::PublishRepository => (
+                            "Publish repository".to_string(),
+                            String::new(),
+                            Icon::Upload,
+                        ),
+                        SyncAction::PublishBranch => {
+                            ("Publish branch".to_string(), String::new(), Icon::Upload)
+                        }
+                        SyncAction::Push => (
+                            if ahead > 1 {
+                                format!("Push origin ({ahead})")
+                            } else {
+                                "Push origin".to_string()
+                            },
+                            if ahead == 1 {
+                                "1 commit ahead".to_string()
+                            } else {
+                                format!("{ahead} commits ahead")
+                            },
+                            Icon::ArrowUp,
+                        ),
+                        SyncAction::Pull => (
+                            if behind > 1 {
+                                format!("Pull origin ({behind})")
+                            } else {
+                                "Pull origin".to_string()
+                            },
+                            if behind == 1 {
+                                "1 commit behind".to_string()
+                            } else {
+                                format!("{behind} commits behind")
+                            },
+                            Icon::ArrowDown,
+                        ),
+                        SyncAction::Fetch => (
+                            "Fetch origin".to_string(),
+                            match last_fetched {
+                                Some(timestamp) => {
+                                    format!("Last fetched {}", git_ops::relative_time(timestamp))
+                                }
+                                None => "Not fetched yet".to_string(),
+                            },
+                            Icon::Fetch,
+                        ),
+                    };
+                    let response =
+                        ui.interact(action_rect, egui::Id::new("toolbar_sync"), Sense::click());
+                    widgets::paint_toolbar_action(
+                        ui,
+                        action_rect,
+                        &title,
+                        &subtitle,
+                        icon,
+                        true,
+                        response.hovered(),
+                        &p,
+                    );
+                    if response.clicked() {
+                        match action {
                             SyncAction::PublishRepository => {
-                                if widgets::top_action_button(
-                                    ui,
-                                    "Publish repository",
-                                    Icon::Upload,
-                                    true,
-                                    &p,
-                                )
-                                .clicked()
-                                {
-                                    self.pending.push(Action::OpenDialog(DialogKind::Publish));
-                                }
+                                self.pending.push(Action::OpenDialog(DialogKind::Publish));
                             }
-                            SyncAction::PublishBranch => {
-                                if widgets::top_action_button(
-                                    ui,
-                                    "Publish branch",
-                                    Icon::Upload,
-                                    true,
-                                    &p,
-                                )
-                                .clicked()
-                                {
-                                    self.pending.push(Action::Push);
-                                }
+                            SyncAction::PublishBranch | SyncAction::Push => {
+                                self.pending.push(Action::Push);
                             }
-                            SyncAction::Push => {
-                                let label = if ahead > 1 {
-                                    format!("Push origin ({ahead})")
-                                } else {
-                                    "Push origin".to_string()
-                                };
-                                if widgets::top_action_button(ui, &label, Icon::ArrowUp, true, &p)
-                                    .clicked()
-                                {
-                                    self.pending.push(Action::Push);
-                                }
-                            }
-                            SyncAction::Pull => {
-                                let label = if behind > 1 {
-                                    format!("Pull origin ({behind})")
-                                } else {
-                                    "Pull origin".to_string()
-                                };
-                                if widgets::top_action_button(ui, &label, Icon::ArrowDown, true, &p)
-                                    .clicked()
-                                {
-                                    self.pending.push(Action::Pull);
-                                }
-                            }
-                            SyncAction::Fetch => {
-                                if widgets::top_action_button(
-                                    ui,
-                                    "Fetch origin",
-                                    Icon::Fetch,
-                                    true,
-                                    &p,
-                                )
-                                .clicked()
-                                {
-                                    self.pending.push(Action::Fetch);
-                                }
-                            }
+                            SyncAction::Pull => self.pending.push(Action::Pull),
+                            SyncAction::Fetch => self.pending.push(Action::Fetch),
                         }
                     }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.spacing_mut().item_spacing.x = 8.0;
-                        let (rect, response) =
-                            ui.allocate_exact_size(Vec2::new(34.0, 34.0), Sense::click());
-                        widgets::paint_avatar(
-                            ui.painter(),
-                            rect.center(),
-                            16.0,
-                            user.as_ref(),
-                            true,
-                            &p,
-                            response.hovered(),
-                        );
-                        if response.clicked() {
-                            self.show_account_menu = !self.show_account_menu;
-                            self.show_repo_menu = false;
-                            self.show_branch_menu = false;
-                        }
-                    });
-                });
+                }
             });
+
+        egui::TopBottomPanel::top("toolbar_line")
+            .exact_height(1.0)
+            .frame(
+                egui::Frame::new()
+                    .fill(p.toolbar_border)
+                    .inner_margin(Margin::same(0)),
+            )
+            .show(ctx, |_| {});
     }
 
     fn render_left_panel(&mut self, ctx: &egui::Context) {
@@ -326,31 +751,81 @@ impl App {
         let busy = self.busy.is_some();
         let user = self.config.user.clone();
 
-        egui::SidePanel::left("left_panel")
+        let left_panel = egui::SidePanel::left("left_panel")
             .resizable(true)
-            .default_width(336.0)
-            .width_range(288.0..=480.0)
+            .show_separator_line(false)
+            .default_width(212.0)
+            .width_range(188.0..=420.0)
             .frame(
                 egui::Frame::new()
                     .fill(p.panel)
                     .inner_margin(Margin::same(0)),
             )
             .show(ctx, |ui| {
+                ui.spacing_mut().item_spacing = Vec2::ZERO;
                 let panel_width = ui.available_width();
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 0.0;
-                    let tab_width = panel_width / 2.0;
-                    if widgets::tab_button(ui, "Changes", tab_width, 38.0, tab == Tab::Changes, &p)
-                        .clicked()
-                    {
-                        self.pending.push(Action::SelectTab(Tab::Changes));
+                let (tabs_rect, _) =
+                    ui.allocate_exact_size(Vec2::new(panel_width, 24.0), Sense::hover());
+                ui.painter()
+                    .rect_filled(tabs_rect, CornerRadius::same(0), p.bg_top);
+                let tab_width = panel_width / 2.0;
+                for (index, (label, target)) in
+                    [("Changes", Tab::Changes), ("History", Tab::History)]
+                        .iter()
+                        .enumerate()
+                {
+                    let tab_rect = Rect::from_min_size(
+                        Pos2::new(tabs_rect.left() + index as f32 * tab_width, tabs_rect.top()),
+                        Vec2::new(tab_width, tabs_rect.height()),
+                    );
+                    let response = ui.interact(
+                        tab_rect,
+                        egui::Id::new(("sidebar_tab", index)),
+                        Sense::click(),
+                    );
+                    if response.hovered() && tab != *target {
+                        ui.painter()
+                            .rect_filled(tab_rect, CornerRadius::same(0), p.hover);
                     }
-                    if widgets::tab_button(ui, "History", tab_width, 38.0, tab == Tab::History, &p)
-                        .clicked()
-                    {
-                        self.pending.push(Action::SelectTab(Tab::History));
+                    ui.painter().text(
+                        tab_rect.center(),
+                        Align2::CENTER_CENTER,
+                        *label,
+                        theme::medium_font(9.7),
+                        if tab == *target {
+                            p.text
+                        } else if p.dark {
+                            Color32::from_rgb(196, 203, 209)
+                        } else {
+                            p.text_muted
+                        },
+                    );
+                    if tab == *target {
+                        let underline = Rect::from_min_max(
+                            Pos2::new(tab_rect.left() + 1.0, tab_rect.bottom() - 2.0),
+                            Pos2::new(tab_rect.right() - 1.0, tab_rect.bottom()),
+                        );
+                        ui.painter().rect_filled(
+                            underline,
+                            CornerRadius::same(0),
+                            p.accent_underline,
+                        );
                     }
-                });
+                    if response.clicked() {
+                        self.pending.push(Action::SelectTab(*target));
+                    }
+                }
+                ui.painter().line_segment(
+                    [
+                        Pos2::new(tabs_rect.left() + tab_width, tabs_rect.top() + 5.0),
+                        Pos2::new(tabs_rect.left() + tab_width, tabs_rect.bottom() - 6.0),
+                    ],
+                    Stroke::new(1.0_f32, p.border),
+                );
+                ui.painter().line_segment(
+                    [tabs_rect.left_bottom(), tabs_rect.right_bottom()],
+                    Stroke::new(1.0_f32, p.panel_border),
+                );
 
                 if tab == Tab::Changes {
                     let staged_count = changes.iter().filter(|change| change.staged).count();
@@ -358,31 +833,47 @@ impl App {
                     let any_staged = staged_count > 0;
 
                     let (header_rect, _) =
-                        ui.allocate_exact_size(Vec2::new(panel_width, 36.0), Sense::hover());
-                    let count_label = if changes.is_empty() {
-                        "No local changes".to_string()
-                    } else if changes.len() == 1 {
+                        ui.allocate_exact_size(Vec2::new(panel_width, 24.0), Sense::hover());
+                    ui.painter()
+                        .rect_filled(header_rect, CornerRadius::same(0), p.panel_header);
+                    let count_label = if changes.len() == 1 {
                         "1 changed file".to_string()
                     } else {
                         format!("{} changed files", changes.len())
                     };
                     ui.painter().text(
-                        Pos2::new(header_rect.left() + 14.0, header_rect.center().y),
-                        Align2::LEFT_CENTER,
+                        Pos2::new(header_rect.center().x, header_rect.center().y),
+                        Align2::CENTER_CENTER,
                         count_label,
-                        FontId::proportional(12.5),
-                        p.text_muted,
+                        FontId::proportional(10.0),
+                        p.text,
                     );
-
-                    let cb_size = 16.0;
-                    let cb_rect = egui::Rect::from_min_size(
-                        Pos2::new(
-                            header_rect.right() - 14.0 - cb_size,
-                            header_rect.center().y - cb_size / 2.0,
-                        ),
-                        Vec2::splat(cb_size),
+                    let cb_rect = Rect::from_center_size(
+                        Pos2::new(header_rect.left() + 14.5, header_rect.center().y),
+                        Vec2::splat(13.0),
                     );
-                    if !changes.is_empty() {
+                    if changes.is_empty() {
+                        ui.painter().rect_filled(
+                            cb_rect,
+                            CornerRadius::same(2),
+                            if p.dark {
+                                Color32::from_rgb(104, 112, 118)
+                            } else {
+                                p.disabled_bg
+                            },
+                        );
+                        widgets::paint_icon(
+                            ui.painter(),
+                            cb_rect.center(),
+                            Icon::Check,
+                            if p.dark {
+                                Color32::from_rgb(43, 47, 50)
+                            } else {
+                                Color32::WHITE
+                            },
+                            8.5,
+                        );
+                    } else {
                         let cb_response =
                             ui.interact(cb_rect, egui::Id::new("stage_all"), Sense::click());
                         widgets::draw_checkbox(
@@ -397,62 +888,13 @@ impl App {
                             self.pending.push(Action::ToggleStageAll);
                         }
                     }
-
-                    let filter_rect = egui::Rect::from_center_size(
-                        Pos2::new(cb_rect.left() - 22.0, header_rect.center().y),
-                        Vec2::splat(24.0),
-                    );
-                    let filter_response = ui.interact(
-                        filter_rect,
-                        egui::Id::new("toggle_file_filter"),
-                        Sense::click(),
-                    );
-                    if filter_response.hovered() {
-                        ui.painter()
-                            .rect_filled(filter_rect, CornerRadius::same(4), p.hover);
-                    }
-                    widgets::paint_icon(
-                        ui.painter(),
-                        filter_rect.center(),
-                        Icon::Search,
-                        if self.file_filter_open {
-                            p.accent
-                        } else {
-                            p.text_muted
-                        },
-                        15.0,
-                    );
-                    if filter_response.clicked() {
-                        self.file_filter_open = !self.file_filter_open;
-                        if !self.file_filter_open {
-                            self.file_filter.clear();
-                        }
-                    }
                     ui.painter().line_segment(
-                        [
-                            Pos2::new(header_rect.left(), header_rect.bottom()),
-                            Pos2::new(header_rect.right(), header_rect.bottom()),
-                        ],
-                        Stroke::new(1.0_f32, p.border),
+                        [header_rect.left_bottom(), header_rect.right_bottom()],
+                        Stroke::new(1.0_f32, p.panel_border),
                     );
-
-                    if self.file_filter_open {
-                        egui::Frame::new()
-                            .inner_margin(Margin::symmetric(10, 4))
-                            .show(ui, |ui| {
-                                widgets::input_frame(&p).show(ui, |ui| {
-                                    ui.add(
-                                        egui::TextEdit::singleline(&mut self.file_filter)
-                                            .frame(false)
-                                            .hint_text("Filter changed files")
-                                            .desired_width(f32::INFINITY),
-                                    );
-                                });
-                            });
-                    }
 
                     let remaining_height = ui.available_height();
-                    let commit_height = (remaining_height * 0.42).clamp(190.0, 238.0);
+                    let commit_height = 165.0;
                     let list_height = (remaining_height - commit_height - 1.0).max(80.0);
                     let filter_lower = self.file_filter.trim().to_lowercase();
                     let filtered_changes: Vec<FileChange> = changes
@@ -463,7 +905,6 @@ impl App {
                         })
                         .cloned()
                         .collect();
-                    let has_any_changes = !changes.is_empty();
 
                     ui.allocate_ui_with_layout(
                         Vec2::new(panel_width, list_height),
@@ -471,23 +912,7 @@ impl App {
                         |ui| {
                             ui.set_min_size(Vec2::new(panel_width, list_height));
                             if filtered_changes.is_empty() {
-                                if has_any_changes {
-                                    widgets::empty_state(
-                                        ui,
-                                        Icon::Search,
-                                        "No matching files",
-                                        "Try a different filter.",
-                                        &p,
-                                    );
-                                } else {
-                                    widgets::empty_state(
-                                        ui,
-                                        Icon::File,
-                                        "No local changes",
-                                        "Changes to your files will appear here.",
-                                        &p,
-                                    );
-                                }
+                                // Match GitHub Desktop: the Changes list stays blank when empty.
                             } else {
                                 ScrollArea::vertical()
                                     .id_salt("changes_list")
@@ -547,8 +972,8 @@ impl App {
                                             let text_width =
                                                 (rect.right() - 8.0 - (rect.left() + 64.0))
                                                     .max(20.0);
-                                            let name_font = FontId::proportional(13.0);
-                                            let meta_font = FontId::proportional(10.5);
+                                            let name_font = FontId::proportional(11.0);
+                                            let meta_font = FontId::proportional(9.5);
                                             let file_label = widgets::truncate_to_width(
                                                 ui, file_name, text_width, &name_font,
                                             );
@@ -601,96 +1026,118 @@ impl App {
                     let (sep_rect, _) =
                         ui.allocate_exact_size(Vec2::new(panel_width, 1.0), Sense::hover());
                     ui.painter()
-                        .rect_filled(sep_rect, CornerRadius::same(0), p.border);
+                        .rect_filled(sep_rect, CornerRadius::same(0), p.panel_border);
 
-                    ui.allocate_ui_with_layout(
-                        Vec2::new(panel_width, commit_height),
-                        Layout::top_down(Align::LEFT),
-                        |ui| {
-                            egui::Frame::new()
-                                .fill(p.panel)
-                                .inner_margin(Margin::symmetric(12, 12))
-                                .show(ui, |ui| {
-                                    let inner_width = ui.available_width();
-                                    ui.horizontal(|ui| {
-                                        let (avatar_rect, _) = ui.allocate_exact_size(
-                                            Vec2::new(30.0, 30.0),
-                                            Sense::hover(),
-                                        );
-                                        widgets::paint_avatar(
-                                            ui.painter(),
-                                            avatar_rect.center(),
-                                            13.0,
-                                            user.as_ref(),
-                                            false,
-                                            &p,
-                                            false,
-                                        );
-                                        ui.vertical(|ui| {
-                                            ui.set_width((inner_width - 42.0).max(180.0));
-                                            widgets::input_frame(&p).show(ui, |ui| {
-                                                ui.add(
-                                                    egui::TextEdit::singleline(
-                                                        &mut self.commit_summary,
-                                                    )
-                                                    .frame(false)
-                                                    .hint_text("Summary (required)")
-                                                    .desired_width(f32::INFINITY),
-                                                );
-                                            });
-                                            ui.add_space(6.0);
-                                            widgets::input_frame(&p).show(ui, |ui| {
-                                                ui.add(
-                                                    egui::TextEdit::multiline(
-                                                        &mut self.commit_description,
-                                                    )
-                                                    .frame(false)
-                                                    .hint_text("Description")
-                                                    .desired_width(f32::INFINITY)
-                                                    .desired_rows(2),
-                                                );
-                                            });
-                                        });
-                                    });
-                                    ui.add_space(8.0);
-                                    let staged =
-                                        changes.iter().filter(|change| change.staged).count();
-                                    let can_commit = staged > 0
-                                        && !self.commit_summary.trim().is_empty()
-                                        && !busy;
-                                    let branch_label = if detached {
-                                        "HEAD".to_string()
-                                    } else {
-                                        branch.clone()
-                                    };
-                                    let label = format!("Commit to {branch_label}");
-                                    if widgets::action_button(
-                                        ui,
-                                        &label,
-                                        inner_width,
-                                        32.0,
-                                        true,
-                                        can_commit,
-                                        &p,
-                                    )
-                                    .clicked()
-                                        && can_commit
-                                    {
-                                        self.pending.push(Action::Commit);
-                                    }
-                                    if staged == 0 && !changes.is_empty() {
-                                        ui.add_space(4.0);
-                                        ui.label(
-                                            RichText::new(
-                                                "Check files to include them in the commit.",
-                                            )
-                                            .size(11.0)
-                                            .color(p.text_muted),
-                                        );
-                                    }
-                                });
-                        },
+                    let (form_rect, _) = ui
+                        .allocate_exact_size(Vec2::new(panel_width, commit_height), Sense::hover());
+                    ui.painter()
+                        .rect_filled(form_rect, CornerRadius::same(0), p.commit_bg);
+                    let pad = 8.0;
+                    let avatar_rect = Rect::from_min_size(
+                        Pos2::new(form_rect.left() + pad, form_rect.top() + 8.0),
+                        Vec2::splat(24.0),
                     );
+                    widgets::paint_avatar(
+                        ui.painter(),
+                        avatar_rect.center(),
+                        12.0,
+                        user.as_ref(),
+                        false,
+                        &p,
+                        false,
+                    );
+                    let summary_rect = Rect::from_min_size(
+                        Pos2::new(avatar_rect.right() + 3.0, avatar_rect.top()),
+                        Vec2::new(
+                            (form_rect.right() - 9.0 - (avatar_rect.right() + 3.0)).max(40.0),
+                            22.0,
+                        ),
+                    );
+                    ui.painter()
+                        .rect_filled(summary_rect, CornerRadius::same(5), p.input_bg);
+                    ui.painter().rect_stroke(
+                        summary_rect,
+                        CornerRadius::same(5),
+                        Stroke::new(1.0_f32, p.input_border),
+                        StrokeKind::Inside,
+                    );
+                    let mut summary_ui = ui.new_child(
+                        egui::UiBuilder::new()
+                            .max_rect(summary_rect.shrink2(Vec2::new(2.0, 2.0)))
+                            .layout(Layout::left_to_right(Align::Center)),
+                    );
+                    summary_ui.add(
+                        egui::TextEdit::singleline(&mut self.commit_summary)
+                            .frame(false)
+                            .hint_text("Summary (required)")
+                            .text_color(p.text)
+                            .font(FontId::proportional(10.0))
+                            .desired_width(f32::INFINITY),
+                    );
+
+                    let desc_rect = Rect::from_min_size(
+                        Pos2::new(form_rect.left() + 9.0, summary_rect.bottom() + 8.0),
+                        Vec2::new(form_rect.width() - 18.0, 91.0),
+                    );
+                    ui.painter()
+                        .rect_filled(desc_rect, CornerRadius::same(5), p.input_bg);
+                    ui.painter().rect_stroke(
+                        desc_rect,
+                        CornerRadius::same(5),
+                        Stroke::new(1.0_f32, p.input_border),
+                        StrokeKind::Inside,
+                    );
+                    let mut desc_ui = ui.new_child(
+                        egui::UiBuilder::new()
+                            .max_rect(desc_rect.shrink2(Vec2::new(1.0, 3.0)))
+                            .layout(Layout::top_down(Align::LEFT)),
+                    );
+                    desc_ui.add(
+                        egui::TextEdit::multiline(&mut self.commit_description)
+                            .frame(false)
+                            .hint_text("Description")
+                            .text_color(p.text)
+                            .font(FontId::proportional(10.0))
+                            .desired_width(f32::INFINITY)
+                            .desired_rows(3),
+                    );
+                    widgets::paint_icon(
+                        ui.painter(),
+                        Pos2::new(desc_rect.left() + 14.0, desc_rect.bottom() - 13.0),
+                        Icon::UserPlus,
+                        p.text_muted,
+                        15.0,
+                    );
+
+                    let button_rect = Rect::from_min_size(
+                        Pos2::new(form_rect.left() + 9.0, desc_rect.bottom() + 8.0),
+                        Vec2::new(form_rect.width() - 18.0, 22.0),
+                    );
+                    let staged = changes.iter().filter(|change| change.staged).count();
+                    let can_commit = staged > 0 && !self.commit_summary.trim().is_empty() && !busy;
+                    let branch_label = if detached {
+                        "HEAD".to_string()
+                    } else {
+                        branch.clone()
+                    };
+                    let mut button_ui = ui.new_child(
+                        egui::UiBuilder::new()
+                            .max_rect(button_rect)
+                            .layout(Layout::top_down(Align::LEFT)),
+                    );
+                    if widgets::commit_button(
+                        &mut button_ui,
+                        button_rect.width(),
+                        button_rect.height(),
+                        &branch_label,
+                        can_commit,
+                        &p,
+                    )
+                    .clicked()
+                        && can_commit
+                    {
+                        self.pending.push(Action::Commit);
+                    }
                 } else if history.is_empty() {
                     widgets::empty_state(
                         ui,
@@ -799,6 +1246,14 @@ impl App {
                         });
                 }
             });
+        let panel_rect = left_panel.response.rect;
+        ctx.layer_painter(egui::LayerId::background()).line_segment(
+            [
+                Pos2::new(panel_rect.right(), panel_rect.top()),
+                Pos2::new(panel_rect.right(), panel_rect.bottom()),
+            ],
+            Stroke::new(1.0_f32, p.panel_border),
+        );
     }
 
     fn render_central(&mut self, ctx: &egui::Context) {
@@ -815,11 +1270,20 @@ impl App {
             .as_ref()
             .map(|repo| repo.changes.is_empty())
             .unwrap_or(true);
+        let editor_label = self.editor.label.clone();
+        let has_github = self
+            .repo
+            .as_ref()
+            .and_then(|repo| repo.remote_url.as_deref())
+            .and_then(github_web_url)
+            .is_some();
         let mut actions: Vec<Action> = Vec::new();
 
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(p.bg).inner_margin(Margin::same(0)))
             .show(ctx, |ui| {
+                let bg_rect = ui.max_rect();
+                widgets::paint_gradient(ui.painter(), bg_rect, p.bg_top, p.bg_bottom);
                 if tab == Tab::Changes {
                     if let Some(change) = &selected_change {
                         widgets::diff_header_ui(
@@ -831,13 +1295,7 @@ impl App {
                         );
                         widgets::diff_body_ui(ui, &self.diff, &p);
                     } else if changes_empty {
-                        widgets::empty_state(
-                            ui,
-                            Icon::File,
-                            "No local changes",
-                            "Make changes in your repository and they will show up here.",
-                            &p,
-                        );
+                        no_local_changes_ui(ui, &p, &editor_label, has_github, &mut actions);
                     } else {
                         widgets::empty_state(
                             ui,
@@ -875,6 +1333,7 @@ impl App {
         let busy = self.busy.clone();
         let logo = self.logo_texture.id();
 
+        self.render_menu_bar(ctx);
         egui::TopBottomPanel::top("toolbar")
             .exact_height(56.0)
             .frame(
@@ -1771,17 +2230,23 @@ impl App {
 
     fn render_popovers(&mut self, ctx: &egui::Context) {
         if self.active_dialog.is_some()
-            || !(self.show_repo_menu || self.show_branch_menu || self.show_account_menu)
+            || !(self.show_repo_menu
+                || self.show_branch_menu
+                || self.show_account_menu
+                || self.open_menu.is_some())
         {
             return;
         }
         let mut close_all = false;
+        let screen = ctx.screen_rect();
         egui::Area::new(egui::Id::new("popover_backdrop"))
             .order(egui::Order::Middle)
-            .fixed_pos(Pos2::ZERO)
+            .fixed_pos(Pos2::new(0.0, 24.0))
             .show(ctx, |ui| {
-                let screen = ctx.screen_rect();
-                let (_, response) = ui.allocate_exact_size(screen.size(), Sense::click());
+                let (_, response) = ui.allocate_exact_size(
+                    Vec2::new(screen.width(), (screen.height() - 24.0).max(0.0)),
+                    Sense::click(),
+                );
                 if response.clicked() {
                     close_all = true;
                 }
@@ -1790,7 +2255,11 @@ impl App {
             self.show_repo_menu = false;
             self.show_branch_menu = false;
             self.show_account_menu = false;
+            self.open_menu = None;
             return;
+        }
+        if self.open_menu.is_some() {
+            self.render_menu_popup(ctx);
         }
         if self.show_repo_menu {
             self.render_repo_menu(ctx);
@@ -1809,7 +2278,7 @@ impl App {
         let current_root = self.repo.as_ref().map(|repo| repo.root.clone());
         egui::Area::new(egui::Id::new("repo_menu"))
             .order(egui::Order::Foreground)
-            .fixed_pos(Pos2::new(12.0, 56.0))
+            .fixed_pos(Pos2::new(6.0, 67.0))
             .show(ctx, |ui| {
                 popover_frame(&p).show(ui, |ui| {
                     ui.set_width(314.0);
@@ -1953,7 +2422,7 @@ impl App {
 
         egui::Area::new(egui::Id::new("branch_menu"))
             .order(egui::Order::Foreground)
-            .fixed_pos(Pos2::new(304.0, 56.0))
+            .fixed_pos(Pos2::new(226.0, 67.0))
             .show(ctx, |ui| {
                 popover_frame(&p).show(ui, |ui| {
                     ui.set_width(294.0);
@@ -2057,7 +2526,7 @@ impl App {
         let x = (screen.right() - 300.0 - 12.0).max(12.0);
         egui::Area::new(egui::Id::new("account_menu"))
             .order(egui::Order::Foreground)
-            .fixed_pos(Pos2::new(x, 56.0))
+            .fixed_pos(Pos2::new(x, 67.0))
             .show(ctx, |ui| {
                 popover_frame(&p).show(ui, |ui| {
                     ui.set_width(284.0);
@@ -2172,6 +2641,337 @@ impl App {
                     });
             });
         ctx.request_repaint_after(Duration::from_millis(200));
+    }
+}
+
+fn paint_shortcut_line(
+    ui: &mut Ui,
+    painter: &egui::Painter,
+    pos: Pos2,
+    prefix: &str,
+    keys: &[&str],
+    p: &Palette,
+    font: &FontId,
+) {
+    let prefix_color = if p.dark {
+        Color32::from_rgb(140, 147, 153)
+    } else {
+        p.text_muted
+    };
+    painter.text(
+        Pos2::new(pos.x, pos.y),
+        Align2::LEFT_CENTER,
+        prefix,
+        font.clone(),
+        prefix_color,
+    );
+    let mut x = pos.x + widgets::text_width(ui, prefix, font) + 4.5;
+    let key_font = FontId::proportional(9.2);
+    let key_text_color = if p.dark {
+        Color32::from_rgb(184, 192, 199)
+    } else {
+        p.text
+    };
+    for (index, key) in keys.iter().enumerate() {
+        if index > 0 {
+            painter.text(
+                Pos2::new(x + 4.0, pos.y),
+                Align2::CENTER_CENTER,
+                "+",
+                font.clone(),
+                prefix_color,
+            );
+            x += 8.0;
+        }
+        let key_width = widgets::text_width(ui, key, &key_font);
+        let key_rect =
+            Rect::from_min_size(Pos2::new(x, pos.y - 7.25), Vec2::new(key_width + 8.8, 15.0));
+        painter.rect_filled(key_rect, CornerRadius::same(2), p.keycap_bg);
+        painter.rect_stroke(
+            key_rect,
+            CornerRadius::same(2),
+            Stroke::new(1.0_f32, p.keycap_border),
+            StrokeKind::Inside,
+        );
+        painter.text(
+            key_rect.center(),
+            Align2::CENTER_CENTER,
+            *key,
+            key_font.clone(),
+            key_text_color,
+        );
+        x += key_rect.width();
+    }
+}
+
+fn card_button(
+    ui: &mut Ui,
+    painter: &egui::Painter,
+    rect: Rect,
+    label: &str,
+    enabled: bool,
+    p: &Palette,
+) -> bool {
+    let response = ui.interact(
+        rect,
+        egui::Id::new(("no_changes_button", label)),
+        Sense::click(),
+    );
+    let hovered = enabled && response.hovered();
+    let fill = if hovered {
+        p.card_button_hover
+    } else {
+        p.card_button_bg
+    };
+    painter.rect_filled(rect, CornerRadius::same(4), fill);
+    painter.rect_stroke(
+        rect,
+        CornerRadius::same(4),
+        Stroke::new(
+            1.0_f32,
+            if enabled {
+                p.card_button_border
+            } else {
+                p.border_strong
+            },
+        ),
+        StrokeKind::Inside,
+    );
+    let font = FontId::proportional(10.0);
+    let fitted = widgets::truncate_to_width(ui, label, (rect.width() - 14.0).max(20.0), &font);
+    painter.text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        fitted,
+        font,
+        if enabled { p.text } else { p.text_faint },
+    );
+    enabled && response.clicked()
+}
+
+fn no_local_changes_ui(
+    ui: &mut Ui,
+    p: &Palette,
+    editor_label: &str,
+    has_github: bool,
+    actions: &mut Vec<Action>,
+) {
+    let panel_rect = ui.max_rect();
+    let content_width = 504.0_f32.min((panel_rect.width() - 48.0).max(320.0));
+    let left = panel_rect.center().x - content_width / 2.0 - 2.0;
+    let top = panel_rect.top() + 40.0;
+    let painter = ui.painter().clone();
+    let heading_font = FontId::proportional(26.9);
+    let title_font = theme::medium_font(10.32);
+    let body_font = FontId::proportional(10.0);
+    let small_font = FontId::proportional(9.6);
+    let body_color = if p.dark {
+        Color32::from_rgb(204, 211, 217)
+    } else {
+        p.text_muted
+    };
+    let secondary_color = if p.dark {
+        Color32::from_rgb(198, 206, 213)
+    } else {
+        p.text_muted
+    };
+
+    painter.text(
+        Pos2::new(left, top),
+        Align2::LEFT_TOP,
+        "No local changes",
+        heading_font,
+        p.text,
+    );
+
+    let paragraph = "There are no uncommitted changes in this repository. Here are some friendly suggestions for what to do next.";
+    let para_width = (content_width - 70.0).max(200.0);
+    let mut job = egui::text::LayoutJob::simple(
+        paragraph.to_string(),
+        body_font.clone(),
+        body_color,
+        para_width,
+    );
+    for section in &mut job.sections {
+        section.format.line_height = Some(14.5);
+    }
+    let galley = ui.fonts(|fonts| fonts.layout_job(job));
+    let para_top = top + 38.0;
+    let para_height = galley.size().y;
+    painter.galley(Pos2::new(left, para_top), galley, body_color);
+
+    let illus_rect = Rect::from_min_size(
+        Pos2::new(left + content_width - 54.0, top + 2.0),
+        Vec2::new(54.0, 64.0),
+    );
+    widgets::paint_no_changes_illustration(&painter, illus_rect, p);
+
+    let card_top = para_top + para_height + 24.0;
+    let row_heights = [84.0_f32, 64.0, 66.0];
+    let card_height: f32 = row_heights.iter().sum();
+    let card_rect = Rect::from_min_size(
+        Pos2::new(left, card_top),
+        Vec2::new(content_width, card_height),
+    );
+    painter.rect_stroke(
+        card_rect,
+        CornerRadius::same(5),
+        Stroke::new(1.0_f32, p.card_border),
+        StrokeKind::Inside,
+    );
+    let mut separator_y = card_top + row_heights[0];
+    for _ in 1..row_heights.len() {
+        painter.line_segment(
+            [
+                Pos2::new(card_rect.left() + 1.0, separator_y),
+                Pos2::new(card_rect.right() - 1.0, separator_y),
+            ],
+            Stroke::new(1.0_f32, p.card_border),
+        );
+        separator_y += row_heights[1];
+    }
+
+    let text_left = left + 20.0;
+    let row1_center = card_top + row_heights[0] / 2.0;
+    painter.text(
+        Pos2::new(text_left, row1_center - 17.0),
+        Align2::LEFT_CENTER,
+        "Open the repository in your external editor",
+        title_font.clone(),
+        p.text,
+    );
+    let prefix = "Select your editor in ";
+    let prefix_width = widgets::text_width(ui, prefix, &body_font);
+    painter.text(
+        Pos2::new(text_left, row1_center - 1.0),
+        Align2::LEFT_CENTER,
+        prefix,
+        body_font.clone(),
+        secondary_color,
+    );
+    painter.text(
+        Pos2::new(text_left + prefix_width, row1_center - 1.0),
+        Align2::LEFT_CENTER,
+        "Options",
+        body_font.clone(),
+        p.link,
+    );
+    let options_width = widgets::text_width(ui, "Options", &body_font);
+    let options_rect = Rect::from_center_size(
+        Pos2::new(
+            text_left + prefix_width + options_width / 2.0,
+            row1_center - 1.0,
+        ),
+        Vec2::new(options_width + 8.0, 16.0),
+    );
+    let options_response = ui.interact(
+        options_rect,
+        egui::Id::new("no_changes_options"),
+        Sense::click(),
+    );
+    if options_response.hovered() {
+        painter.line_segment(
+            [
+                Pos2::new(text_left + prefix_width, row1_center + 6.5),
+                Pos2::new(text_left + prefix_width + options_width, row1_center + 6.5),
+            ],
+            Stroke::new(1.0_f32, p.link),
+        );
+    }
+    if options_response.clicked() {
+        actions.push(Action::OpenDialog(DialogKind::Options));
+    }
+    paint_shortcut_line(
+        ui,
+        &painter,
+        Pos2::new(text_left, row1_center + 17.5),
+        "Repository menu or",
+        &["Ctrl", "Shift", "A"],
+        p,
+        &small_font,
+    );
+    let open_editor_label = format!("Open in {editor_label}");
+    let open_editor_width =
+        (widgets::text_width(ui, &open_editor_label, &body_font) + 20.0).max(60.0);
+    let open_editor_rect = Rect::from_min_size(
+        Pos2::new(
+            card_rect.right() - 17.0 - open_editor_width,
+            row1_center - 11.0,
+        ),
+        Vec2::new(open_editor_width, 22.0),
+    );
+    if card_button(ui, &painter, open_editor_rect, &open_editor_label, true, p) {
+        actions.push(Action::OpenInEditor);
+    }
+
+    let row2_top = card_top + row_heights[0];
+    let row2_center = row2_top + row_heights[1] / 2.0;
+    painter.text(
+        Pos2::new(text_left, row2_center - 8.5),
+        Align2::LEFT_CENTER,
+        "View the files of your repository in your File Manager",
+        title_font.clone(),
+        p.text,
+    );
+    paint_shortcut_line(
+        ui,
+        &painter,
+        Pos2::new(text_left, row2_center + 8.5),
+        "Repository menu or",
+        &["Ctrl", "Shift", "F"],
+        p,
+        &small_font,
+    );
+    let show_files_label = "Show in your File Manager";
+    let show_files_width = (widgets::text_width(ui, show_files_label, &body_font) + 20.0).max(60.0);
+    let show_files_rect = Rect::from_min_size(
+        Pos2::new(
+            card_rect.right() - 17.0 - show_files_width,
+            row2_center - 11.0,
+        ),
+        Vec2::new(show_files_width, 22.0),
+    );
+    if card_button(ui, &painter, show_files_rect, show_files_label, true, p) {
+        actions.push(Action::ShowInFileManager);
+    }
+
+    let row3_top = row2_top + row_heights[1];
+    let row3_center = row3_top + row_heights[2] / 2.0;
+    painter.text(
+        Pos2::new(text_left, row3_center - 8.5),
+        Align2::LEFT_CENTER,
+        "Open the repository page on GitHub in your browser",
+        title_font,
+        p.text,
+    );
+    paint_shortcut_line(
+        ui,
+        &painter,
+        Pos2::new(text_left, row3_center + 8.5),
+        "Repository menu or",
+        &["Ctrl", "Shift", "G"],
+        p,
+        &small_font,
+    );
+    let view_github_label = "View on GitHub";
+    let view_github_width =
+        (widgets::text_width(ui, view_github_label, &body_font) + 20.0).max(60.0);
+    let view_github_rect = Rect::from_min_size(
+        Pos2::new(
+            card_rect.right() - 17.0 - view_github_width,
+            row3_center - 11.0,
+        ),
+        Vec2::new(view_github_width, 22.0),
+    );
+    if card_button(
+        ui,
+        &painter,
+        view_github_rect,
+        view_github_label,
+        has_github,
+        p,
+    ) {
+        actions.push(Action::ViewOnGitHub);
     }
 }
 

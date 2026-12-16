@@ -20,7 +20,6 @@ pub enum Icon {
     Upload,
     User,
     Lock,
-    Search,
     Clock,
     Close,
     File,
@@ -28,6 +27,7 @@ pub enum Icon {
     Plus,
     Minus,
     Check,
+    UserPlus,
 }
 
 pub fn split_path(path: &str) -> (&str, &str) {
@@ -125,31 +125,62 @@ pub fn paint_icon(painter: &Painter, center: Pos2, icon: Icon, color: Color32, s
             ));
         }
         Icon::Chevron => {
-            painter.add(egui::Shape::line(
+            painter.add(egui::Shape::convex_polygon(
                 vec![
-                    center + Vec2::new(-s * 0.32, -s * 0.14),
-                    center + Vec2::new(0.0, s * 0.18),
-                    center + Vec2::new(s * 0.32, -s * 0.14),
+                    center + Vec2::new(-s * 0.42, -s * 0.22),
+                    center + Vec2::new(s * 0.42, -s * 0.22),
+                    center + Vec2::new(0.0, s * 0.30),
                 ],
-                Stroke::new(1.5_f32, color),
+                color,
+                Stroke::NONE,
             ));
         }
         Icon::Fetch => {
-            let radius = s * 0.34;
-            let start = -PI * 0.35;
-            let mut points = Vec::new();
-            for i in 0..=14 {
-                let angle = start + (i as f32 / 14.0) * PI * 1.55;
-                points.push(center + Vec2::new(angle.cos(), angle.sin()) * radius);
-            }
-            if let Some(&end) = points.last() {
+            let radius = s * 0.33;
+            for (start_deg, end_deg) in [(-158.0_f32, -18.0_f32), (22.0, 162.0)] {
+                let mut points = Vec::new();
+                for i in 0..=14 {
+                    let fraction = i as f32 / 14.0;
+                    let angle = (start_deg + (end_deg - start_deg) * fraction).to_radians();
+                    points.push(center + Vec2::new(angle.cos(), angle.sin()) * radius);
+                }
+                let end = *points.last().unwrap();
                 let prev = points[points.len() - 2];
                 let dir = (end - prev).normalized();
                 let side = Vec2::new(-dir.y, dir.x);
-                painter.line_segment([end, end - dir * s * 0.24 + side * s * 0.20], stroke);
-                painter.line_segment([end, end - dir * s * 0.24 - side * s * 0.20], stroke);
+                painter.line_segment([end, end - dir * s * 0.26 + side * s * 0.21], stroke);
+                painter.line_segment([end, end - dir * s * 0.26 - side * s * 0.21], stroke);
+                painter.add(egui::Shape::line(points, stroke));
+            }
+        }
+        Icon::UserPlus => {
+            painter.circle_stroke(center + Vec2::new(-s * 0.12, -s * 0.20), s * 0.19, stroke);
+            let mut points = Vec::new();
+            for i in 0..=10 {
+                let angle = PI + (i as f32 / 10.0) * PI;
+                points.push(
+                    center
+                        + Vec2::new(
+                            -s * 0.12 + angle.cos() * s * 0.34,
+                            s * 0.42 + angle.sin() * s * 0.34,
+                        ),
+                );
             }
             painter.add(egui::Shape::line(points, stroke));
+            painter.line_segment(
+                [
+                    center + Vec2::new(s * 0.20, s * 0.08),
+                    center + Vec2::new(s * 0.48, s * 0.08),
+                ],
+                Stroke::new(1.3_f32, color),
+            );
+            painter.line_segment(
+                [
+                    center + Vec2::new(s * 0.34, -s * 0.06),
+                    center + Vec2::new(s * 0.34, s * 0.22),
+                ],
+                Stroke::new(1.3_f32, color),
+            );
         }
         Icon::ArrowUp => {
             painter.line_segment(
@@ -247,16 +278,6 @@ pub fn paint_icon(painter: &Painter, center: Pos2, icon: Icon, color: Color32, s
                 [
                     center + Vec2::new(s * 0.24, -s * 0.08),
                     center + Vec2::new(s * 0.24, s * 0.02),
-                ],
-                stroke,
-            );
-        }
-        Icon::Search => {
-            painter.circle_stroke(center + Vec2::new(-s * 0.08, -s * 0.08), s * 0.27, stroke);
-            painter.line_segment(
-                [
-                    center + Vec2::new(s * 0.11, s * 0.11),
-                    center + Vec2::new(s * 0.38, s * 0.38),
                 ],
                 stroke,
             );
@@ -591,44 +612,56 @@ pub fn input_frame(p: &Palette) -> egui::Frame {
         .inner_margin(Margin::symmetric(10, 5))
 }
 
-pub fn top_selector(
-    ui: &mut Ui,
-    width: f32,
-    height: f32,
+pub fn paint_toolbar_selector(
+    ui: &Ui,
+    rect: Rect,
     label: &str,
     value: &str,
     icon: Icon,
+    highlighted: bool,
+    hovered: bool,
     p: &Palette,
-) -> Response {
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), Sense::click());
+) {
     let painter = ui.painter();
-    if response.hovered() {
-        painter.rect_filled(rect, CornerRadius::same(6), p.top_button_hover);
+    if highlighted {
+        painter.rect_filled(rect, CornerRadius::same(5), p.selector_bg);
+        painter.rect_stroke(
+            rect,
+            CornerRadius::same(5),
+            Stroke::new(1.5_f32, p.selector_border),
+            StrokeKind::Inside,
+        );
+    } else if hovered {
+        painter.rect_filled(rect, CornerRadius::same(5), p.top_button_hover);
     }
     paint_icon(
         painter,
-        Pos2::new(rect.left() + 19.0, rect.center().y),
+        Pos2::new(rect.left() + 18.0, rect.center().y),
         icon,
-        p.top_bar_muted,
-        19.0,
+        if highlighted {
+            p.top_bar_text
+        } else {
+            p.top_bar_muted
+        },
+        16.0,
     );
-    let text_left = rect.left() + 38.0;
-    let value_font = theme::medium_font(13.5);
-    let value = truncate_to_width(ui, value, (width - 64.0).max(24.0), &value_font);
+    let text_left = rect.left() + 32.0;
+    let value_font = theme::medium_font(9.5);
+    let value = truncate_to_width(ui, value, (rect.width() - 54.0).max(24.0), &value_font);
     let clip = Rect::from_min_max(
         Pos2::new(text_left, rect.top()),
-        Pos2::new(rect.right() - 26.0, rect.bottom()),
+        Pos2::new(rect.right() - 20.0, rect.bottom()),
     );
     let clipped = painter.with_clip_rect(clip);
     clipped.text(
-        Pos2::new(text_left, rect.center().y - 9.0),
+        Pos2::new(text_left, rect.center().y - 6.0),
         Align2::LEFT_CENTER,
         label,
-        FontId::proportional(10.5),
+        FontId::proportional(8.4),
         p.top_bar_muted,
     );
     clipped.text(
-        Pos2::new(text_left, rect.center().y + 7.0),
+        Pos2::new(text_left, rect.center().y + 5.5),
         Align2::LEFT_CENTER,
         value,
         value_font,
@@ -636,63 +669,284 @@ pub fn top_selector(
     );
     paint_icon(
         painter,
-        Pos2::new(rect.right() - 15.0, rect.center().y),
+        Pos2::new(rect.right() - 13.0, rect.center().y + 0.5),
         Icon::Chevron,
         p.top_bar_muted,
-        12.0,
+        8.0,
     );
-    response
 }
 
-pub fn top_action_button(
-    ui: &mut Ui,
+pub fn paint_toolbar_action(
+    ui: &Ui,
+    rect: Rect,
     label: &str,
+    subtitle: &str,
     icon: Icon,
     enabled: bool,
+    hovered: bool,
     p: &Palette,
-) -> Response {
-    let height = 40.0;
-    let value_font = theme::medium_font(13.5);
-    let width = (38.0 + text_width(ui, label, &value_font) + 16.0).max(132.0);
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), Sense::click());
-    let hovered = enabled && response.hovered();
+) {
     let painter = ui.painter();
-    if hovered {
-        painter.rect_filled(rect, CornerRadius::same(6), p.top_button_hover);
+    if enabled && hovered {
+        painter.rect_filled(rect, CornerRadius::same(5), p.top_button_hover);
     }
     paint_icon(
         painter,
-        Pos2::new(rect.left() + 19.0, rect.center().y),
+        Pos2::new(rect.left() + 17.0, rect.center().y),
         icon,
-        p.top_bar_muted,
-        19.0,
-    );
-    let text_left = rect.left() + 38.0;
-    let value = truncate_to_width(ui, label, (width - 54.0).max(24.0), &value_font);
-    let clip = Rect::from_min_max(
-        Pos2::new(text_left, rect.top()),
-        Pos2::new(rect.right() - 12.0, rect.bottom()),
-    );
-    let clipped = painter.with_clip_rect(clip);
-    clipped.text(
-        Pos2::new(text_left, rect.center().y - 9.0),
-        Align2::LEFT_CENTER,
-        "Sync",
-        FontId::proportional(10.5),
-        p.top_bar_muted,
-    );
-    clipped.text(
-        Pos2::new(text_left, rect.center().y + 7.0),
-        Align2::LEFT_CENTER,
-        value,
-        value_font,
         if enabled {
             p.top_bar_text
         } else {
             p.top_bar_muted
         },
+        17.0,
+    );
+    let text_left = rect.left() + 32.0;
+    let title_font = theme::medium_font(10.0);
+    let title = truncate_to_width(ui, label, (rect.width() - 40.0).max(24.0), &title_font);
+    let clip = Rect::from_min_max(
+        Pos2::new(text_left, rect.top()),
+        Pos2::new(rect.right() - 8.0, rect.bottom()),
+    );
+    let clipped = painter.with_clip_rect(clip);
+    if subtitle.is_empty() {
+        clipped.text(
+            Pos2::new(text_left, rect.center().y),
+            Align2::LEFT_CENTER,
+            title,
+            title_font,
+            if enabled {
+                p.top_bar_text
+            } else {
+                p.top_bar_muted
+            },
+        );
+    } else {
+        clipped.text(
+            Pos2::new(text_left, rect.center().y - 5.5),
+            Align2::LEFT_CENTER,
+            title,
+            title_font,
+            if enabled {
+                p.top_bar_text
+            } else {
+                p.top_bar_muted
+            },
+        );
+        let sub_font = FontId::proportional(9.0);
+        let subtitle = truncate_to_width(ui, subtitle, (rect.width() - 40.0).max(24.0), &sub_font);
+        clipped.text(
+            Pos2::new(text_left, rect.center().y + 5.5),
+            Align2::LEFT_CENTER,
+            subtitle,
+            sub_font,
+            p.top_bar_muted,
+        );
+    }
+}
+
+pub fn paint_gradient(painter: &Painter, rect: Rect, top: Color32, bottom: Color32) {
+    let mut mesh = egui::Mesh::default();
+    mesh.colored_vertex(rect.left_top(), top);
+    mesh.colored_vertex(rect.right_top(), top);
+    mesh.colored_vertex(rect.right_bottom(), bottom);
+    mesh.colored_vertex(rect.left_bottom(), bottom);
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(0, 2, 3);
+    painter.add(egui::Shape::mesh(mesh));
+}
+
+pub fn commit_button(
+    ui: &mut Ui,
+    width: f32,
+    height: f32,
+    branch: &str,
+    enabled: bool,
+    p: &Palette,
+) -> Response {
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), Sense::click());
+    let hovered = enabled && response.hovered();
+    let fill = if !enabled {
+        p.primary_disabled_bg
+    } else if hovered {
+        p.accent_hover
+    } else {
+        p.accent
+    };
+    let painter = ui.painter();
+    painter.rect_filled(rect, CornerRadius::same(4), fill);
+    let prefix = "Commit to ";
+    let regular = FontId::proportional(10.0);
+    let bold = theme::semibold_font(10.0);
+    let prefix_width = text_width(ui, prefix, &regular);
+    let branch_width = text_width(ui, branch, &bold);
+    let total = prefix_width + branch_width;
+    let mut x = rect.center().x - total / 2.0;
+    let color = if enabled {
+        Color32::WHITE
+    } else {
+        p.primary_disabled_text
+    };
+    let clipped = painter.with_clip_rect(rect.shrink2(Vec2::new(6.0, 0.0)));
+    clipped.text(
+        Pos2::new(x, rect.center().y),
+        Align2::LEFT_CENTER,
+        prefix,
+        regular,
+        color,
+    );
+    x += prefix_width;
+    clipped.text(
+        Pos2::new(x, rect.center().y),
+        Align2::LEFT_CENTER,
+        branch,
+        bold,
+        color,
     );
     response
+}
+
+pub fn menu_item(
+    ui: &mut Ui,
+    width: f32,
+    label: &str,
+    shortcut: &str,
+    enabled: bool,
+    p: &Palette,
+) -> Response {
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 27.0), Sense::click());
+    let hovered = enabled && response.hovered();
+    let painter = ui.painter();
+    if hovered {
+        painter.rect_filled(rect, CornerRadius::same(4), p.selection);
+    }
+    let shortcut_width = if shortcut.is_empty() {
+        0.0
+    } else {
+        let font = FontId::proportional(11.0);
+        let shortcut = truncate_to_width(ui, shortcut, (width * 0.5).max(20.0), &font);
+        let w = text_width(ui, &shortcut, &font);
+        painter.text(
+            Pos2::new(rect.right() - 10.0, rect.center().y),
+            Align2::RIGHT_CENTER,
+            shortcut,
+            font,
+            p.text_faint,
+        );
+        w + 16.0
+    };
+    let label_font = FontId::proportional(12.5);
+    let label = truncate_to_width(
+        ui,
+        label,
+        (width - shortcut_width - 22.0).max(20.0),
+        &label_font,
+    );
+    painter.text(
+        Pos2::new(rect.left() + 10.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        label_font,
+        if enabled { p.text } else { p.disabled_text },
+    );
+    response
+}
+
+pub fn paint_no_changes_illustration(painter: &Painter, rect: Rect, p: &Palette) {
+    let stroke = Stroke::new(1.0_f32, p.text_muted);
+    let thin = Stroke::new(0.8_f32, p.text_muted);
+    let s = rect.width() / 62.0;
+    let origin = rect.left_top();
+    let pt = |x: f32, y: f32| origin + Vec2::new(x * s, y * s);
+    // Ground shadow
+    painter.add(egui::Shape::ellipse_filled(
+        pt(36.0, 58.0),
+        Vec2::new(25.0 * s, 4.0 * s),
+        p.card_button_bg,
+    ));
+    // Back right box
+    painter.add(egui::Shape::closed_line(
+        vec![
+            pt(35.0, 34.0),
+            pt(52.0, 29.0),
+            pt(61.0, 33.0),
+            pt(61.0, 55.0),
+            pt(52.0, 59.0),
+            pt(35.0, 55.0),
+        ],
+        stroke,
+    ));
+    painter.line_segment([pt(35.0, 34.0), pt(46.0, 38.0)], thin);
+    painter.line_segment([pt(46.0, 38.0), pt(61.0, 33.0)], thin);
+    painter.line_segment([pt(46.0, 38.0), pt(46.0, 59.0)], thin);
+    painter.line_segment([pt(52.0, 29.0), pt(44.0, 31.0)], thin);
+    painter.line_segment([pt(36.0, 42.0), pt(43.0, 45.0)], thin);
+    painter.line_segment([pt(36.0, 49.0), pt(43.0, 52.0)], thin);
+    // Left box
+    painter.add(egui::Shape::closed_line(
+        vec![
+            pt(11.0, 33.0),
+            pt(27.0, 30.0),
+            pt(35.0, 35.0),
+            pt(35.0, 55.0),
+            pt(25.0, 59.0),
+            pt(11.0, 54.0),
+        ],
+        stroke,
+    ));
+    painter.line_segment([pt(11.0, 33.0), pt(21.0, 37.0)], thin);
+    painter.line_segment([pt(21.0, 37.0), pt(35.0, 35.0)], thin);
+    painter.line_segment([pt(21.0, 37.0), pt(21.0, 58.0)], thin);
+    painter.line_segment([pt(12.0, 41.0), pt(19.0, 44.0)], thin);
+    painter.line_segment([pt(12.0, 47.0), pt(19.0, 50.0)], thin);
+    painter.line_segment([pt(27.0, 30.0), pt(25.0, 56.0)], thin);
+    // Small center box
+    painter.add(egui::Shape::closed_line(
+        vec![
+            pt(25.0, 42.0),
+            pt(33.0, 40.0),
+            pt(41.0, 44.0),
+            pt(41.0, 58.0),
+            pt(33.0, 61.0),
+            pt(25.0, 57.0),
+        ],
+        stroke,
+    ));
+    painter.line_segment([pt(25.0, 42.0), pt(32.0, 45.0)], thin);
+    painter.line_segment([pt(32.0, 45.0), pt(41.0, 44.0)], thin);
+    painter.line_segment([pt(32.0, 45.0), pt(32.0, 60.0)], thin);
+    // Floating papers
+    painter.add(egui::Shape::closed_line(
+        vec![
+            pt(34.0, 10.0),
+            pt(40.0, 15.0),
+            pt(44.0, 12.0),
+            pt(42.0, 6.0),
+            pt(38.0, 10.0),
+        ],
+        thin,
+    ));
+    painter.line_segment([pt(40.0, 15.0), pt(41.0, 10.0)], thin);
+    painter.add(egui::Shape::closed_line(
+        vec![
+            pt(14.0, 20.0),
+            pt(21.0, 18.0),
+            pt(23.0, 22.0),
+            pt(18.0, 24.0),
+            pt(16.0, 22.0),
+        ],
+        thin,
+    ));
+    painter.line_segment([pt(18.0, 24.0), pt(19.0, 21.0)], thin);
+    painter.add(egui::Shape::closed_line(
+        vec![
+            pt(51.0, 22.0),
+            pt(58.0, 18.0),
+            pt(60.0, 22.0),
+            pt(54.0, 25.0),
+        ],
+        thin,
+    ));
 }
 
 pub fn action_button(
@@ -708,14 +962,16 @@ pub fn action_button(
     let hovered = enabled && response.hovered();
     let font = theme::medium_font(13.0);
     let label = truncate_to_width(ui, label, (width - 20.0).max(12.0), &font);
-    let fill = if !enabled {
-        p.disabled_bg
-    } else if primary {
-        if hovered {
+    let fill = if primary {
+        if !enabled {
+            p.primary_disabled_bg
+        } else if hovered {
             p.accent_hover
         } else {
             p.accent
         }
+    } else if !enabled {
+        p.disabled_bg
     } else if hovered {
         p.button_hover
     } else {
@@ -731,10 +987,14 @@ pub fn action_button(
             StrokeKind::Inside,
         );
     }
-    let text_color = if !enabled {
+    let text_color = if primary {
+        if !enabled {
+            p.primary_disabled_text
+        } else {
+            Color32::WHITE
+        }
+    } else if !enabled {
         p.disabled_text
-    } else if primary {
-        Color32::WHITE
     } else {
         p.text
     };
@@ -809,49 +1069,6 @@ pub fn welcome_button(
         label,
         font,
         color,
-    );
-    response
-}
-
-pub fn tab_button(
-    ui: &mut Ui,
-    label: &str,
-    width: f32,
-    height: f32,
-    selected: bool,
-    p: &Palette,
-) -> Response {
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), Sense::click());
-    let font = theme::medium_font(13.0);
-    let label = truncate_to_width(ui, label, (width - 20.0).max(12.0), &font);
-    let painter = ui.painter();
-    let fill = if selected {
-        p.accent_soft
-    } else if response.hovered() {
-        p.hover
-    } else {
-        p.panel
-    };
-    painter.rect_filled(rect, CornerRadius::same(0), fill);
-    painter.line_segment(
-        [rect.left_bottom(), rect.right_bottom()],
-        Stroke::new(1.0_f32, p.border),
-    );
-    if selected {
-        painter.line_segment(
-            [
-                Pos2::new(rect.left(), rect.bottom() - 1.0),
-                Pos2::new(rect.right(), rect.bottom() - 1.0),
-            ],
-            Stroke::new(2.0_f32, p.accent),
-        );
-    }
-    painter.text(
-        rect.center(),
-        Align2::CENTER_CENTER,
-        label,
-        font,
-        if selected { p.accent_fg } else { p.text_muted },
     );
     response
 }

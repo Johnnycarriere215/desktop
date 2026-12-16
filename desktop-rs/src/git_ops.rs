@@ -83,6 +83,7 @@ pub struct RepoSnapshot {
     pub remote_name: Option<String>,
     pub remote_url: Option<String>,
     pub has_upstream: bool,
+    pub last_fetched: Option<i64>,
     pub history: Vec<CommitInfo>,
 }
 
@@ -622,6 +623,20 @@ pub fn snapshot(path: &Path) -> Result<RepoSnapshot, String> {
     });
 
     let history = history(&root, 120).unwrap_or_default();
+    let last_fetched = git_text(&root, &["rev-parse", "--git-path", "FETCH_HEAD"])
+        .ok()
+        .map(|path| {
+            let path = PathBuf::from(path.trim());
+            if path.is_absolute() {
+                path
+            } else {
+                root.join(path)
+            }
+        })
+        .and_then(|path| fs::metadata(path).ok())
+        .and_then(|metadata| metadata.modified().ok())
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .map(|duration| duration.as_secs() as i64);
 
     Ok(RepoSnapshot {
         root,
@@ -636,6 +651,7 @@ pub fn snapshot(path: &Path) -> Result<RepoSnapshot, String> {
         remote_name,
         remote_url,
         has_upstream,
+        last_fetched,
         history,
     })
 }

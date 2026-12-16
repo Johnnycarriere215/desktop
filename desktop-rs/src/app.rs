@@ -84,6 +84,175 @@ pub enum Action {
     OpenUrl(String),
     DismissBanner,
     Refresh,
+    OpenInEditor,
+    ShowInFileManager,
+    ViewOnGitHub,
+    ToggleFullscreen,
+    Quit,
+    ShowAbout,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MenuId {
+    File,
+    Edit,
+    View,
+    Repository,
+    Branch,
+    Help,
+}
+
+#[derive(Clone, Debug)]
+pub struct EditorChoice {
+    pub label: String,
+    pub program: String,
+}
+
+fn program_in_path(program: &str) -> bool {
+    if program.contains('/') {
+        return Path::new(program).exists();
+    }
+    std::env::var_os("PATH")
+        .map(|paths| std::env::split_paths(&paths).any(|dir| dir.join(program).is_file()))
+        .unwrap_or(false)
+}
+
+fn desktop_entry(id: &str) -> Option<(String, String)> {
+    let known = match id {
+        "org.gnome.TextEditor.desktop" => Some(("GNOME Text Editor", "gnome-text-editor")),
+        "org.gnome.gedit.desktop" | "org.gnome.gedit" => Some(("gedit", "gedit")),
+        "code.desktop" | "code-url-handler.desktop" => Some(("Visual Studio Code", "code")),
+        "codium.desktop" => Some(("VSCodium", "codium")),
+        "org.kde.kate.desktop" => Some(("Kate", "kate")),
+        "org.kde.kwrite.desktop" => Some(("KWrite", "kwrite")),
+        "sublime_text.desktop" => Some(("Sublime Text", "sublime_text")),
+        "org.xfce.mousepad.desktop" | "mousepad.desktop" => Some(("Mousepad", "mousepad")),
+        "org.gnome.TextEditor" => Some(("GNOME Text Editor", "gnome-text-editor")),
+        _ => None,
+    };
+    if let Some((label, program)) = known {
+        return Some((label.to_string(), program.to_string()));
+    }
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    if let Some(data_home) = std::env::var_os("XDG_DATA_HOME") {
+        dirs.push(PathBuf::from(data_home).join("applications"));
+    }
+    if let Some(data_dirs) = std::env::var_os("XDG_DATA_DIRS") {
+        for dir in std::env::split_paths(&data_dirs) {
+            dirs.push(dir.join("applications"));
+        }
+    }
+    dirs.push(PathBuf::from("/usr/share/applications"));
+    for dir in dirs {
+        let Ok(text) = std::fs::read_to_string(dir.join(id)) else {
+            continue;
+        };
+        let mut name: Option<String> = None;
+        let mut program: Option<String> = None;
+        for line in text.lines() {
+            if let Some(value) = line.strip_prefix("Name=") {
+                if name.is_none() && !value.trim().is_empty() {
+                    name = Some(value.trim().to_string());
+                }
+            } else if let Some(value) = line.strip_prefix("Exec=") {
+                if program.is_none() {
+                    program = value
+                        .split_whitespace()
+                        .find(|token| !token.starts_with('%'))
+                        .map(|token| token.trim_matches('"').to_string());
+                }
+            }
+            if name.is_some() && program.is_some() {
+                break;
+            }
+        }
+        if let Some(program) = program {
+            return Some((name.unwrap_or_else(|| program.clone()), program));
+        }
+    }
+    None
+}
+
+pub fn detect_editor() -> EditorChoice {
+    if let Ok(custom) = std::env::var("GITHUB_DESKTOP_EDITOR") {
+        let custom = custom.trim();
+        if !custom.is_empty() {
+            return EditorChoice {
+                label: custom.to_string(),
+                program: custom.to_string(),
+            };
+        }
+    }
+    if let Ok(output) = std::process::Command::new("xdg-mime")
+        .args(["query", "default", "text/plain"])
+        .output()
+    {
+        let id = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        if !id.is_empty() {
+            if let Some((label, program)) = desktop_entry(&id) {
+                if program_in_path(&program) {
+                    return EditorChoice { label, program };
+                }
+            }
+        }
+    }
+    for (program, label) in [
+        ("gnome-text-editor", "GNOME Text Editor"),
+        ("code", "Visual Studio Code"),
+        ("kate", "Kate"),
+        ("gedit", "gedit"),
+        ("mousepad", "Mousepad"),
+    ] {
+        if program_in_path(program) {
+            return EditorChoice {
+                label: label.to_string(),
+                program: program.to_string(),
+            };
+        }
+    }
+    if let Ok(visual) = std::env::var("VISUAL").or_else(|_| std::env::var("EDITOR")) {
+        let visual = visual.trim();
+        if !visual.is_empty() {
+            let program = visual
+                .split_whitespace()
+                .next()
+                .unwrap_or(visual)
+                .to_string();
+            return EditorChoice {
+                label: program.clone(),
+                program,
+            };
+        }
+    }
+    EditorChoice {
+        label: "Text Editor".to_string(),
+        program: "xdg-open".to_string(),
+    }
+}
+
+pub fn github_web_url(remote_url: &str) -> Option<String> {
+    let url = remote_url.trim();
+    let rest = if let Some(rest) = url.strip_prefix("git@github.com:") {
+        rest
+    } else if let Some(rest) = url.strip_prefix("ssh://git@github.com/") {
+        rest
+    } else if let Some(rest) = url.strip_prefix("git://github.com/") {
+        rest
+    } else if let Some(rest) = url.strip_prefix("https://github.com/") {
+        rest
+    } else if let Some(rest) = url.strip_prefix("http://github.com/") {
+        rest
+    } else if let Some(rest) = url.strip_prefix("https://www.github.com/") {
+        rest
+    } else {
+        return None;
+    };
+    let path = rest.trim_start_matches('/').trim_end_matches('/');
+    let path = path.strip_suffix(".git").unwrap_or(path);
+    if path.is_empty() {
+        return None;
+    }
+    Some(format!("https://github.com/{path}"))
 }
 
 pub enum JobDone {
@@ -171,7 +340,6 @@ pub struct App {
     pub commit_summary: String,
     pub commit_description: String,
     pub file_filter: String,
-    pub file_filter_open: bool,
 
     pub history_selected: Option<String>,
     pub commit_details: Option<CommitDetails>,
@@ -181,6 +349,9 @@ pub struct App {
     pub show_repo_menu: bool,
     pub show_branch_menu: bool,
     pub show_account_menu: bool,
+    pub open_menu: Option<MenuId>,
+    pub menu_anchor_x: f32,
+    pub editor: EditorChoice,
     pub branch_filter: String,
     pub repo_filter: String,
     pub new_branch_name: String,
@@ -252,7 +423,6 @@ impl App {
             commit_summary: String::new(),
             commit_description: String::new(),
             file_filter: String::new(),
-            file_filter_open: false,
             history_selected: None,
             commit_details: None,
             history_selected_file: None,
@@ -260,6 +430,9 @@ impl App {
             show_repo_menu: false,
             show_branch_menu: false,
             show_account_menu: false,
+            open_menu: None,
+            menu_anchor_x: 0.0,
+            editor: detect_editor(),
             branch_filter: String::new(),
             repo_filter: String::new(),
             new_branch_name: String::new(),
@@ -485,11 +658,11 @@ impl App {
         self.diff = payload.diff;
         self.clear_commit_form();
         self.file_filter.clear();
-        self.file_filter_open = false;
         self.reset_history_selection();
         self.show_repo_menu = false;
         self.show_branch_menu = false;
         self.show_account_menu = false;
+        self.open_menu = None;
         self.active_dialog = None;
         self.dialog_error = None;
         self.banner = None;
@@ -535,7 +708,6 @@ impl App {
             JobDone::Commit(Ok((short, payload))) => {
                 self.clear_commit_form();
                 self.file_filter.clear();
-                self.file_filter_open = false;
                 self.reset_history_selection();
                 self.apply_snapshot_payload(payload, ctx);
                 self.set_toast(format!("Committed {short}"));
@@ -926,6 +1098,7 @@ impl App {
         self.show_repo_menu = false;
         self.show_branch_menu = false;
         self.show_account_menu = false;
+        self.open_menu = None;
     }
 
     fn handle_action(&mut self, action: Action, ctx: &egui::Context) {
@@ -1282,6 +1455,44 @@ impl App {
             Action::Refresh => {
                 let preferred = self.selected_file.clone();
                 self.start_refresh(preferred, ctx);
+            }
+            Action::OpenInEditor => {
+                if let Some(root) = self.repo.as_ref().map(|repo| repo.root.clone()) {
+                    if let Err(error) = std::process::Command::new(&self.editor.program)
+                        .arg(&root)
+                        .spawn()
+                    {
+                        self.set_error(format!("Could not open {}: {error}", self.editor.label));
+                    }
+                }
+            }
+            Action::ShowInFileManager => {
+                if let Some(root) = self.repo.as_ref().map(|repo| repo.root.clone()) {
+                    if let Err(error) = std::process::Command::new("xdg-open").arg(&root).spawn() {
+                        self.set_error(format!("Could not open the file manager: {error}"));
+                    }
+                }
+            }
+            Action::ViewOnGitHub => {
+                let url = self
+                    .repo
+                    .as_ref()
+                    .and_then(|repo| repo.remote_url.as_deref())
+                    .and_then(github_web_url);
+                match url {
+                    Some(url) => github::open_in_browser(&url),
+                    None => self.set_error("This repository has no GitHub remote."),
+                }
+            }
+            Action::ToggleFullscreen => {
+                let fullscreen = ctx.input(|input| input.viewport().fullscreen.unwrap_or(false));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!fullscreen));
+            }
+            Action::Quit => {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            Action::ShowAbout => {
+                self.set_toast("GitHub Desktop · native Rust build");
             }
         }
     }
